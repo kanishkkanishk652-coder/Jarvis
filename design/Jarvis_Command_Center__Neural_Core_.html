@@ -1,0 +1,897 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Jarvis Command Center — Neural Core</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="d153e49870dffd7e===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#FFD165',
+        'on-primary': '#3F2E00',
+        'primary-container': '#EAB308',
+        'on-primary-container': '#251A00',
+        'secondary': '#4FDBC8',
+        'on-secondary': '#003731',
+        'secondary-container': '#005048',
+        'on-secondary-container': '#71F8E4',
+        'tertiary': '#ADDDFF',
+        'on-tertiary': '#00344C',
+        'tertiary-container': '#004C6C',
+        'on-tertiary-container': '#C7E7FF',
+        'error': '#FFB4AB',
+        'on-error': '#690005',
+        'error-container': '#93000A',
+        'on-error-container': '#FFDAD6',
+        'background': '#141312',
+        'on-background': '#E6E1DF',
+        'surface': '#141312',
+        'surface-dim': '#0F0E0D',
+        'surface-bright': '#3B3937',
+        'surface-container-lowest': '#0F0E0D',
+        'surface-container-low': '#1D1B1A',
+        'surface-container': '#211F1E',
+        'surface-container-high': '#2B2A28',
+        'surface-container-highest': '#363433',
+        'on-surface': '#E6E1DF',
+        'surface-variant': '#4F4633',
+        'on-surface-variant': '#D3C5AC',
+        'outline': '#9B8F79',
+        'outline-variant': '#382F1E',
+        'inverse-surface': '#E6E1DF',
+        'inverse-on-surface': '#32302F',
+        'inverse-primary': '#785A00',
+        'shadow': '#000000',
+        'scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Mona Sans"', 'sans-serif'],
+        'headline': ['"Mona Sans"', 'sans-serif'],
+        'title': ['"Mona Sans"', 'sans-serif'],
+        'body': ['"Commissioner"', 'sans-serif'],
+        'label': ['"Commissioner"', 'sans-serif'],
+        'mono': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '44px', letterSpacing: '-0.75px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.25px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.5px', fontWeight: '600' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.25px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '220ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@500;600;700&amp;family=Commissioner:wght@400;500;600&amp;family=Red+Hat+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-screen flex bg-surface">
+    <!-- Left Navigation Rail -->
+    <aside class="min-h-screen w-20 lg:w-52 shrink-0 bg-surface-container-lowest border-r border-outline-variant flex flex-col justify-between p-gutter-md">
+      <div class="flex flex-col gap-gutter-xl">
+        <div class="flex items-center gap-gutter-sm px-gutter-xs pt-gutter-xs">
+          <div class="w-9 h-9 rounded-full bg-surface-container-high border border-primary/40 flex items-center justify-center shrink-0">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5" class="text-primary" stroke-dasharray="42 14"></circle>
+              <circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.5" class="text-secondary"></circle>
+              <circle cx="12" cy="12" r="1.5" fill="currentColor" class="text-primary"></circle>
+            </svg>
+          </div>
+          <div class="hidden lg:flex flex-col">
+            <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface tracking-tight">J.A.R.V.I.S.</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-secondary">Neural v4.2</span>
+          </div>
+        </div>
+
+        <nav aria-label="Primary" class="flex flex-col gap-gutter-xs">
+          <a href="#neural-core" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded-md bg-surface-container-high text-primary border border-outline-variant">
+            <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">blur_circular</span>
+            <span data-design-text-token="label-lg" class="hidden lg:inline font-label text-label-lg">Neural Core</span>
+          </a>
+          <a href="#briefing" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded-md text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">calendar_today</span>
+            <span data-design-text-token="label-lg" class="hidden lg:inline font-label text-label-lg">Schedule</span>
+          </a>
+          <a href="#voice-gesture-config" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded-md text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">waving_hand</span>
+            <span data-design-text-token="label-lg" class="hidden lg:inline font-label text-label-lg">Voice &amp; Gesture</span>
+          </a>
+          <a href="#task-manager" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded-md text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">task_alt</span>
+            <span data-design-text-token="label-lg" class="hidden lg:inline font-label text-label-lg">Tasks</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="flex flex-col gap-gutter-md">
+        <div class="hidden lg:flex items-center justify-between gap-gutter-sm p-gutter-sm rounded-lg bg-surface-container-low border border-outline-variant">
+          <div class="flex flex-col">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Focus Shield</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant" id="shield-status">Active</span>
+          </div>
+          <!-- COMPONENT: toggle-standard -->
+          <button data-component-id="toggle-standard" data-component-type="toggle" data-component-variant="standard" id="focus-shield-toggle" type="button" role="switch" aria-checked="true" aria-label="Focus Shield" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-secondary transition-colors duration-state-change ease-state-change focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary">
+            <span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-on-secondary transition-transform duration-state-change ease-state-change"></span>
+          </button>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm px-gutter-xs">
+          <div class="w-9 h-9 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center shrink-0 font-headline text-label-lg">AM</div>
+          <div class="hidden lg:flex flex-col">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Alex Mercer</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant">Admin • Studio</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <!-- Top Telemetry Strip -->
+      <header class="border-b border-outline-variant bg-surface-container-lowest px-gutter-lg py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-lg">
+          <div>
+            <h1 data-design-text-token="headline-md" class="font-headline text-headline-md text-on-surface">Command Center</h1>
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">Wed, Dec 16 • 01:30 PST</p>
+          </div>
+          <div class="hidden md:flex items-center gap-gutter-sm pl-gutter-lg border-l border-outline-variant">
+            <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-secondary-container text-on-secondary-container font-mono text-mono-sm tabular-nums">
+              <span class="w-2 h-2 rounded-full bg-secondary" aria-hidden="true"></span>
+              <span data-design-text-token="mono-sm">Neural Link 14 ms</span>
+            </span>
+            <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-surface-container text-on-surface-variant border border-outline-variant font-mono text-mono-sm tabular-nums">
+              <span data-design-text-token="mono-sm">CPU 28%</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm">
+          <!-- COMPONENT: button-with-icon -->
+          <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" id="quick-routine-btn" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-full bg-secondary-container text-on-secondary-container border border-secondary/30 font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-secondary hover:text-on-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">bolt</span>
+            <span data-design-text-token="label-lg">Run morning routine</span>
+          </button>
+
+          <!-- COMPONENT: button-icon -->
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Open notifications" class="relative inline-flex items-center justify-center w-10 h-10 rounded-full bg-surface-container-high text-on-surface border border-outline-variant transition-colors duration-state-change ease-state-change hover:bg-surface-bright hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">notifications</span>
+            <span class="absolute top-2 right-2 w-2 h-2 rounded-full bg-primary" aria-hidden="true"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 3-Column Neural HUD Grid -->
+      <main class="flex-1 p-gutter-lg grid grid-cols-1 xl:grid-cols-12 gap-gutter-lg items-start">
+        <!-- Left 4 Columns: Daily Briefing & Workstation Telemetry -->
+        <section id="briefing" class="xl:col-span-4 flex flex-col gap-gutter-lg">
+          <div class="rounded-xl bg-surface-container-low border border-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Daily Briefing</h2>
+              <div class="inline-flex rounded-full bg-surface-container-lowest p-1 border border-outline-variant" role="tablist" aria-label="Briefing sections">
+                <button type="button" role="tab" aria-selected="true" data-tab="schedule" class="briefing-tab px-gutter-sm py-1 rounded-full bg-surface-container-high text-primary font-label text-label-sm transition-colors duration-state-change">Schedule</button>
+                <button type="button" role="tab" aria-selected="false" data-tab="comms" class="briefing-tab px-gutter-sm py-1 rounded-full text-on-surface-variant hover:text-on-surface font-label text-label-sm transition-colors duration-state-change">Comms</button>
+              </div>
+            </div>
+
+            <div id="panel-schedule" class="flex flex-col gap-gutter-sm">
+              <div role="button" tabindex="0" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="rounded-lg bg-surface-container p-gutter-md border border-outline-variant flex items-center justify-between gap-gutter-sm cursor-pointer hover:bg-surface-container-high transition-colors duration-state-change">
+                <div class="flex flex-col">
+                  <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Deep Work: Core API</span>
+                  <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">Focus Block • Shield Active</span>
+                </div>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-secondary tabular-nums">09:00</span>
+              </div>
+
+              <div role="button" tabindex="0" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="rounded-lg bg-surface-container p-gutter-md border border-primary/40 flex items-center justify-between gap-gutter-sm cursor-pointer hover:bg-surface-container-high transition-colors duration-state-change">
+                <div class="flex flex-col">
+                  <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Design Review Sync</span>
+                  <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">Elena Vance, Marcus Chen</span>
+                </div>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary tabular-nums">10:30</span>
+              </div>
+
+              <div role="button" tabindex="0" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="rounded-lg bg-surface-container p-gutter-md border border-outline-variant flex items-center justify-between gap-gutter-sm cursor-pointer hover:bg-surface-container-high transition-colors duration-state-change">
+                <div class="flex flex-col">
+                  <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Architecture Lunch</span>
+                  <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">Bistro 4 • 12 min drive</span>
+                </div>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">13:00</span>
+              </div>
+            </div>
+
+            <div id="panel-comms" class="flex flex-col gap-gutter-sm" hidden>
+              <div class="rounded-lg bg-surface-container p-gutter-md border border-outline-variant flex flex-col gap-gutter-xs">
+                <div class="flex items-center justify-between">
+                  <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Elena Vance</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-tertiary tabular-nums">12m ago</span>
+                </div>
+                <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">Updated the Smoked Bronze tokens ahead of 10:30 sync.</p>
+                <button type="button" data-prompt="Draft a concise reply to Elena confirming I reviewed the updated tokens" class="quick-prompt-chip self-start mt-1 text-primary font-label text-label-lg hover:underline">
+                  <span data-design-text-token="label-lg">Draft reply</span>
+                </button>
+              </div>
+              <div class="rounded-lg bg-surface-container p-gutter-md border border-outline-variant flex flex-col gap-gutter-xs">
+                <div class="flex items-center justify-between">
+                  <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Marcus Chen</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">41m ago</span>
+                </div>
+                <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant">Staging logs look clean. Ready when you approve deploy.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Task Management Interface -->
+          <div id="task-manager" class="rounded-xl bg-surface-container-low border border-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <div class="flex items-center gap-gutter-sm">
+                <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Task Manager</h2>
+                <span id="open-task-count" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary bg-surface-container-high px-gutter-sm py-0.5 rounded-full border border-primary/30 tabular-nums">2 open</span>
+              </div>
+              <div class="inline-flex rounded-full bg-surface-container-lowest p-1 border border-outline-variant" role="group" aria-label="Filter tasks">
+                <button type="button" data-filter="all" class="task-filter-btn px-gutter-sm py-0.5 rounded-full bg-surface-container-high text-primary font-label text-label-sm transition-colors duration-state-change">All</button>
+                <button type="button" data-filter="open" class="task-filter-btn px-gutter-sm py-0.5 rounded-full text-on-surface-variant hover:text-on-surface font-label text-label-sm transition-colors duration-state-change">Open</button>
+                <button type="button" data-filter="done" class="task-filter-btn px-gutter-sm py-0.5 rounded-full text-on-surface-variant hover:text-on-surface font-label text-label-sm transition-colors duration-state-change">Done</button>
+              </div>
+            </div>
+
+            <!-- Add Task Form -->
+            <form id="add-task-form" class="flex items-center gap-gutter-xs">
+              <label class="flex-1">
+                <span class="sr-only">New task title</span>
+                <input id="new-task-input" type="text" placeholder="Add a new task..." class="w-full rounded-full bg-surface-container-lowest border border-outline-variant px-gutter-md py-gutter-xs font-body text-body-md text-on-surface placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none">
+              </label>
+              <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="submit" class="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded-full bg-primary text-on-primary font-label text-label-lg transition-colors duration-state-change hover:bg-primary-container">
+                <span data-design-text-token="label-lg">Add</span>
+              </button>
+            </form>
+
+            <!-- Task List -->
+            <div id="task-list" class="flex flex-col gap-gutter-sm">
+              <label data-status="open" class="task-item flex items-center justify-between gap-gutter-sm rounded-lg bg-surface-container p-gutter-md border border-outline-variant cursor-pointer hover:bg-surface-container-high transition-colors duration-state-change">
+                <div class="flex items-center gap-gutter-sm min-w-0">
+                  <input type="checkbox" class="task-checkbox rounded-sm bg-surface-container-lowest border-outline text-primary focus:ring-primary">
+                  <span data-design-text-token="body-md" class="task-title font-body text-body-md text-on-surface truncate">Finalize Q1 hardware roadmap</span>
+                </div>
+                <span data-design-text-token="mono-sm" class="task-tag font-mono text-mono-sm text-primary shrink-0">High</span>
+              </label>
+
+              <label data-status="open" class="task-item flex items-center justify-between gap-gutter-sm rounded-lg bg-surface-container p-gutter-md border border-outline-variant cursor-pointer hover:bg-surface-container-high transition-colors duration-state-change">
+                <div class="flex items-center gap-gutter-sm min-w-0">
+                  <input type="checkbox" class="task-checkbox rounded-sm bg-surface-container-lowest border-outline text-primary focus:ring-primary">
+                  <span data-design-text-token="body-md" class="task-title font-body text-body-md text-on-surface truncate">Send telemetry brief to Marcus</span>
+                </div>
+                <span data-design-text-token="mono-sm" class="task-tag font-mono text-mono-sm text-on-surface-variant shrink-0 tabular-nums">16:00</span>
+              </label>
+
+              <label data-status="done" class="task-item flex items-center justify-between gap-gutter-sm rounded-lg bg-surface-container p-gutter-md border border-outline-variant cursor-pointer hover:bg-surface-container-high transition-colors duration-state-change">
+                <div class="flex items-center gap-gutter-sm min-w-0">
+                  <input type="checkbox" checked class="task-checkbox rounded-sm bg-surface-container-lowest border-outline text-primary focus:ring-primary">
+                  <span data-design-text-token="body-md" class="task-title font-body text-body-md text-on-surface-variant line-through truncate">Verify staging build #418</span>
+                </div>
+                <span data-design-text-token="mono-sm" class="task-tag font-mono text-mono-sm text-secondary shrink-0">Done</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Center 4 Columns: Holographic Golden Neural Core & Voice Chat Box -->
+        <section id="neural-core" class="xl:col-span-4 flex flex-col gap-gutter-lg">
+          <div class="rounded-xl bg-surface-container-lowest border border-outline-variant p-gutter-lg flex flex-col items-center gap-gutter-md">
+            <div class="w-full flex items-center justify-between">
+              <span id="voice-state-badge" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary bg-surface-container-high px-gutter-sm py-gutter-xs rounded-full border border-primary/30">Neural Core Active</span>
+              <span id="dictation-status" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-secondary tabular-nums">Mic Ready</span>
+            </div>
+
+            <!-- Interactive 3D Golden Neural Sphere Canvas -->
+            <button id="voice-core-btn" type="button" aria-label="Toggle Jarvis voice listening" class="relative w-56 h-56 rounded-full flex items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary cursor-pointer">
+              <canvas id="neural-sphere" width="224" height="224" class="w-56 h-56"></canvas>
+            </button>
+
+            <div class="text-center flex flex-col gap-gutter-xs">
+              <h2 id="voice-headline" data-design-text-token="headline-md" class="font-headline text-headline-md text-on-surface text-balance">Speak or type to Jarvis</h2>
+              <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface-variant text-pretty">Your voice transcribes live into the chat box below.</p>
+            </div>
+
+            <!-- Live Voice Transcript & AI Chat Box -->
+            <div id="command-stream" class="w-full flex flex-col gap-gutter-sm border-t border-outline-variant pt-gutter-md">
+              <!-- Spoken User Message -->
+              <div class="flex flex-col items-end gap-1">
+                <div class="flex items-center gap-1 text-on-surface-variant">
+                  <span class="material-symbols-outlined text-[14px] text-primary" aria-hidden="true">mic</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm">Voice • 01:32</span>
+                </div>
+                <div class="rounded-xl bg-surface-container-high border border-outline-variant px-gutter-md py-gutter-sm max-w-full">
+                  <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface text-pretty">Prep my 10:30 Design Review and add a task to send the Q1 brief to Marcus.</p>
+                </div>
+              </div>
+
+              <!-- Jarvis Assistant Reply -->
+              <div class="flex flex-col items-start gap-1">
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary">Jarvis</span>
+                <div class="w-full rounded-xl bg-surface-container p-gutter-md border border-outline-variant flex flex-col gap-gutter-xs">
+                  <p data-design-text-token="body-md" class="font-body text-body-md text-on-surface text-pretty">Done. I pinned your 10:30 Design Review agenda with Elena &amp; Marcus, and added &#34;Send telemetry brief to Marcus&#34; to your Today tasks.</p>
+                  <div class="pt-gutter-xs flex items-center gap-gutter-xs">
+                    <button id="approve-deploy-btn" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="flex-1 inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded-full bg-primary text-on-primary font-label text-label-lg transition-colors duration-state-change hover:bg-primary-container hover:text-on-primary-container">
+                      <span data-design-text-token="label-lg">Open review brief</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Quick-Action Chips & Voice/Text Chat Input -->
+            <form id="command-form" class="w-full flex flex-col gap-gutter-sm pt-gutter-xs">
+              <div class="flex flex-wrap items-center justify-center gap-gutter-xs">
+                <button data-component-id="chip-action" data-component-type="chip" data-component-variant="action" type="button" data-prompt="Summarize my unread priority emails" class="quick-prompt-chip inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container-high text-on-surface border border-outline-variant font-label text-label-lg transition-colors duration-state-change hover:bg-surface-bright hover:border-primary/50">
+                  <span data-design-text-token="label-lg">Summarize inbox</span>
+                </button>
+                <button data-component-id="chip-with-icon" data-component-type="chip" data-component-variant="with-icon" type="button" data-prompt="Plan my top 3 priorities for today" class="quick-prompt-chip inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-surface-container-high text-on-surface border border-outline-variant font-label text-label-lg transition-colors duration-state-change hover:bg-surface-bright hover:text-primary">
+                  <span class="material-symbols-outlined text-[16px] text-primary" aria-hidden="true">auto_awesome</span>
+                  <span data-design-text-token="label-lg">Plan my day</span>
+                </button>
+              </div>
+
+              <div class="flex items-center gap-gutter-xs">
+                <button id="dictate-btn" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Dictate with voice" class="inline-flex items-center justify-center w-10 h-10 shrink-0 rounded-full bg-surface-container-high text-primary border border-primary/40 transition-colors duration-state-change hover:bg-surface-bright focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                  <span class="material-symbols-outlined text-[20px]" aria-hidden="true">mic</span>
+                </button>
+                <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex-1 relative flex items-center">
+                  <span class="sr-only">Chat or dictate to Jarvis</span>
+                  <input id="command-input" type="text" placeholder="Type or tap mic to speak..." class="w-full rounded-full bg-surface-container-low border border-outline-variant px-gutter-md py-gutter-sm font-body text-body-md text-on-surface placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none">
+                </label>
+                <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="submit" aria-label="Send message" class="inline-flex items-center justify-center w-10 h-10 shrink-0 rounded-full bg-primary text-on-primary transition-colors duration-state-change hover:bg-primary-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                  <span class="material-symbols-outlined text-[20px]" aria-hidden="true">arrow_upward</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- Right 4 Columns: Voice & Gesture Configuration + Assistant Actions -->
+        <aside id="assistant-controls" class="xl:col-span-4 flex flex-col gap-gutter-lg">
+          <!-- Voice & Gesture Configuration -->
+          <div id="voice-gesture-config" class="rounded-xl bg-surface-container-low border border-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Voice &amp; Gesture</h2>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-secondary">Spatial Cam</span>
+            </div>
+
+            <!-- Voice Capture Mode -->
+            <div class="flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Capture Mode</span>
+                <span id="capture-mode-label" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary">Wake &#34;Jarvis&#34;</span>
+              </div>
+              <div class="grid grid-cols-3 gap-1 rounded-full bg-surface-container-lowest p-1 border border-outline-variant" role="group" aria-label="Voice capture mode">
+                <button type="button" data-capture="Wake &#34;Jarvis&#34;" class="capture-mode-btn px-gutter-xs py-1 rounded-full bg-surface-container-high text-primary font-label text-label-sm transition-colors duration-state-change">Wake Word</button>
+                <button type="button" data-capture="Push-to-Talk" class="capture-mode-btn px-gutter-xs py-1 rounded-full text-on-surface-variant hover:text-on-surface font-label text-label-sm transition-colors duration-state-change">Push-to-Talk</button>
+                <button type="button" data-capture="Whisper Mode" class="capture-mode-btn px-gutter-xs py-1 rounded-full text-on-surface-variant hover:text-on-surface font-label text-label-sm transition-colors duration-state-change">Whisper</button>
+              </div>
+            </div>
+
+            <!-- Mic Sensitivity Slider -->
+            <div class="rounded-lg bg-surface-container p-gutter-md border border-outline-variant flex flex-col gap-gutter-sm">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Wake Sensitivity</span>
+                <span id="mic-sens-label" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-secondary tabular-nums">75%</span>
+              </div>
+              <input id="mic-sens-slider" type="range" min="10" max="100" value="75" aria-label="Wake word microphone sensitivity" class="w-full accent-primary bg-surface-container-lowest h-1.5 rounded-full cursor-pointer">
+            </div>
+
+            <!-- Spatial Gesture Toggles -->
+            <div class="flex flex-col gap-gutter-sm">
+              <div class="flex items-center justify-between rounded-lg bg-surface-container p-gutter-md border border-outline-variant">
+                <div class="flex items-center gap-gutter-sm">
+                  <span class="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">waving_hand</span>
+                  <div class="flex flex-col">
+                    <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface">Palm-Wave Mute</span>
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant">Pause mic &amp; alerts</span>
+                  </div>
+                </div>
+                <button data-component-id="toggle-standard" data-component-type="toggle" data-component-variant="standard" type="button" role="switch" aria-checked="true" aria-label="Palm-Wave Mute" class="device-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-secondary transition-colors duration-state-change">
+                  <span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-on-secondary transition-transform duration-state-change"></span>
+                </button>
+              </div>
+
+              <div class="flex items-center justify-between rounded-lg bg-surface-container p-gutter-md border border-outline-variant">
+                <div class="flex items-center gap-gutter-sm">
+                  <span class="material-symbols-outlined text-[20px] text-secondary" aria-hidden="true">pinch</span>
+                  <div class="flex flex-col">
+                    <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface">Air-Pinch Scroll</span>
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant">Scroll chat &amp; briefings</span>
+                  </div>
+                </div>
+                <button data-component-id="toggle-standard" data-component-type="toggle" data-component-variant="standard" type="button" role="switch" aria-checked="true" aria-label="Air-Pinch Scroll" class="device-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-secondary transition-colors duration-state-change">
+                  <span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-on-secondary transition-transform duration-state-change"></span>
+                </button>
+              </div>
+
+              <div class="flex items-center justify-between rounded-lg bg-surface-container p-gutter-md border border-outline-variant">
+                <div class="flex items-center gap-gutter-sm">
+                  <span class="material-symbols-outlined text-[20px] text-on-surface-variant" aria-hidden="true">visibility</span>
+                  <div class="flex flex-col">
+                    <span data-design-text-token="body-md" class="font-body text-body-md text-on-surface">Gaze-to-Wake</span>
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant">Wake when facing display</span>
+                  </div>
+                </div>
+                <button data-component-id="toggle-standard" data-component-type="toggle" data-component-variant="standard" type="button" role="switch" aria-checked="false" aria-label="Gaze-to-Wake" class="device-toggle relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-surface-container-highest transition-colors duration-state-change">
+                  <span class="pointer-events-none inline-block h-5 w-5 translate-x-0 rounded-full bg-outline transition-transform duration-state-change"></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Assistant Quick Actions -->
+          <div class="rounded-xl bg-surface-container-low border border-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
+            <div class="flex items-center justify-between">
+              <h2 data-design-text-token="title-md" class="font-title text-title-md text-on-surface">Task Shortcuts</h2>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary">1-Tap</span>
+            </div>
+            <div class="grid grid-cols-2 gap-gutter-sm">
+              <button type="button" data-prompt="Add a high-priority task for tomorrow morning" class="quick-prompt-chip flex items-center gap-gutter-xs px-gutter-sm py-gutter-sm rounded-lg bg-surface-container border border-outline-variant text-on-surface font-label text-label-lg hover:border-primary transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">add_task</span>
+                <span data-design-text-token="label-lg">New task</span>
+              </button>
+              <button type="button" data-prompt="Start a 25-minute deep focus timer" class="quick-prompt-chip flex items-center gap-gutter-xs px-gutter-sm py-gutter-sm rounded-lg bg-surface-container border border-outline-variant text-on-surface font-label text-label-lg hover:border-primary transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[18px] text-secondary" aria-hidden="true">timer</span>
+                <span data-design-text-token="label-lg">25m timer</span>
+              </button>
+              <button type="button" data-prompt="Draft a daily standup update from my completed tasks" class="quick-prompt-chip flex items-center gap-gutter-xs px-gutter-sm py-gutter-sm rounded-lg bg-surface-container border border-outline-variant text-on-surface font-label text-label-lg hover:border-primary transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[18px] text-tertiary" aria-hidden="true">edit_note</span>
+                <span data-design-text-token="label-lg">Standup note</span>
+              </button>
+              <button type="button" data-prompt="Reschedule my afternoon tasks to tomorrow" class="quick-prompt-chip flex items-center gap-gutter-xs px-gutter-sm py-gutter-sm rounded-lg bg-surface-container border border-outline-variant text-on-surface font-label text-label-lg hover:border-primary transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[18px] text-on-surface-variant" aria-hidden="true">event_repeat</span>
+                <span data-design-text-token="label-lg">Defer tasks</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      // 3D Holographic Golden Neural Sphere (inspired by reference image)
+      const canvas = document.getElementById('neural-sphere');
+      const ctx = canvas ? canvas.getContext('2d') : null;
+      let listening = true;
+      let angle = 0;
+
+      // Deterministic pseudo-random points on nested spherical shells
+      const nodes = [];
+      for (let i = 0; i < 160; i++) {
+        const phi = Math.acos(1 - 2 * ((i + 0.5) / 160));
+        const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+        const shell = i < 55 ? 0.45 : (i < 115 ? 0.78 : 1.0);
+        nodes.push({
+          x: Math.sin(phi) * Math.cos(theta) * shell,
+          y: Math.sin(phi) * Math.sin(theta) * shell,
+          z: Math.cos(phi) * shell,
+          shell
+        });
+      }
+
+      function drawSphere() {
+        if (!ctx || !canvas) return;
+        const w = canvas.width;
+        const h = canvas.height;
+        const cx = w / 2;
+        const cy = h / 2;
+        const R = 88;
+
+        ctx.clearRect(0, 0, w, h);
+
+        // Subtle warm radial core
+        const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, R);
+        grad.addColorStop(0, 'rgba(255, 209, 101, 0.28)');
+        grad.addColorStop(0.45, 'rgba(234, 179, 8, 0.08)');
+        grad.addColorStop(1, 'rgba(15, 14, 13, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.fill();
+
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const tilt = 0.28;
+        const cosT = Math.cos(tilt);
+        const sinT = Math.sin(tilt);
+
+        const projected = nodes.map(n => {
+          const rx = n.x * cosA - n.z * sinA;
+          const rz = n.x * sinA + n.z * cosA;
+          const ry = n.y * cosT - rz * sinT;
+          const fz = n.y * sinT + rz * cosT;
+          return {
+            sx: cx + rx * R,
+            sy: cy + ry * R,
+            z: fz,
+            shell: n.shell
+          };
+        });
+
+        // Interconnected neural filaments
+        ctx.lineWidth = 0.75;
+        for (let i = 0; i < projected.length; i++) {
+          const a = projected[i];
+          for (let j = i + 1; j < projected.length; j++) {
+            const b = projected[j];
+            const dx = a.sx - b.sx;
+            const dy = a.sy - b.sy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < 780) {
+              const alpha = (1 - d2 / 780) * (0.18 + (a.z + 1) * 0.18);
+              ctx.strokeStyle = `rgba(255, 209, 101, ${alpha.toFixed(2)})`;
+              ctx.beginPath();
+              ctx.moveTo(a.sx, a.sy);
+              ctx.lineTo(b.sx, b.sy);
+              ctx.stroke();
+            }
+          }
+        }
+
+        // Equatorial & diagonal holographic rings
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(-0.12);
+        ctx.strokeStyle = 'rgba(255, 209, 101, 0.55)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, R * 1.06, R * 0.24, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.rotate(1.05);
+        ctx.strokeStyle = 'rgba(234, 179, 8, 0.42)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, R * 0.92, R * 0.16, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // Neural nodes
+        projected.forEach(p => {
+          const alpha = 0.28 + ((p.z + 1) / 2) * 0.72;
+          ctx.fillStyle = `rgba(255, 209, 101, ${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(p.sx, p.sy, p.shell < 0.5 ? 1.8 : 1.3, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      drawSphere();
+      function animate() {
+        if (listening) {
+          angle += 0.006;
+          drawSphere();
+        }
+        requestAnimationFrame(animate);
+      }
+      requestAnimationFrame(animate);
+
+      // Interactive controls
+      const voiceBtn = document.getElementById('voice-core-btn');
+      const voiceBadge = document.getElementById('voice-state-badge');
+      const voiceHeadline = document.getElementById('voice-headline');
+      const dictationStatus = document.getElementById('dictation-status');
+      voiceBtn?.addEventListener('click', () => {
+        listening = !listening;
+        voiceBadge.textContent = listening ? 'Neural Core Active' : 'Standby';
+        voiceHeadline.textContent = listening ? 'Speak or type to Jarvis' : 'Microphone muted — type to chat';
+        if (dictationStatus) dictationStatus.textContent = listening ? 'Mic Ready' : 'Muted';
+      });
+
+      const commandForm = document.getElementById('command-form');
+      const commandInput = document.getElementById('command-input');
+      const commandStream = document.getElementById('command-stream');
+      const dictateBtn = document.getElementById('dictate-btn');
+
+      function getAssistantReply(text) {
+        const lower = text.toLowerCase();
+        if (lower.includes('task') || lower.includes('roadmap') || lower.includes('todo')) {
+          return 'Added to your Today task list. I also set a reminder 15 minutes before your next free focus block.';
+        }
+        if (lower.includes('email') || lower.includes('inbox') || lower.includes('reply') || lower.includes('elena') || lower.includes('marcus')) {
+          return 'You have 2 priority messages: Elena updated the design tokens, and Marcus confirmed staging logs are clean. Want me to send a quick confirmation?';
+        }
+        if (lower.includes('schedule') || lower.includes('plan') || lower.includes('day') || lower.includes('meeting')) {
+          return 'Your next block is Design Review Sync at 10:30, followed by Architecture Lunch at 13:00. Your afternoon focus window from 14:30 to 17:00 is clear.';
+        }
+        if (lower.includes('timer') || lower.includes('focus')) {
+          return 'Started a 25-minute Deep Focus timer and muted non-urgent notifications via Focus Shield.';
+        }
+        return `Understood. I've processed "${text}" and updated your assistant queue.`;
+      }
+
+      function appendChatTurn(promptText, isVoice) {
+        const now = new Date();
+        const hhmm = now.toTimeString().slice(0, 5);
+
+        const userWrap = document.createElement('div');
+        userWrap.className = 'flex flex-col items-end gap-1';
+        userWrap.innerHTML = `<div class="flex items-center gap-1 text-on-surface-variant"><span class="material-symbols-outlined text-[14px] ${isVoice ? 'text-primary' : 'text-on-surface-variant'}" aria-hidden="true">${isVoice ? 'mic' : 'chat_bubble'}</span><span data-design-text-token="mono-sm" class="font-mono text-mono-sm">${isVoice ? 'Voice' : 'You'} • ${hhmm}</span></div><div class="rounded-xl bg-surface-container-high border border-outline-variant px-gutter-md py-gutter-sm max-w-full"><p data-design-text-token="body-md" class="font-body text-body-md text-on-surface text-pretty"></p></div>`;
+        userWrap.querySelector('p').textContent = promptText;
+
+        const botWrap = document.createElement('div');
+        botWrap.className = 'flex flex-col items-start gap-1';
+        botWrap.innerHTML = `<span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary">Jarvis</span><div class="w-full rounded-xl bg-surface-container p-gutter-md border border-outline-variant"><p data-design-text-token="body-md" class="font-body text-body-md text-on-surface text-pretty"></p></div>`;
+        botWrap.querySelector('p').textContent = getAssistantReply(promptText);
+
+        commandStream.appendChild(userWrap);
+        commandStream.appendChild(botWrap);
+        while (commandStream.children.length > 4) {
+          commandStream.removeChild(commandStream.firstElementChild);
+        }
+      }
+
+      commandForm?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = commandInput.value.trim();
+        if (!text) return;
+        appendChatTurn(text, false);
+        commandInput.value = '';
+      });
+
+      document.querySelectorAll('.quick-prompt-chip').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const prompt = btn.getAttribute('data-prompt');
+          if (prompt) appendChatTurn(prompt, false);
+        });
+      });
+
+      // Live Voice-to-Text Dictation into Chat Box
+      let dictating = false;
+      dictateBtn?.addEventListener('click', () => {
+        if (dictating) return;
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (SpeechRec) {
+          const rec = new SpeechRec();
+          rec.lang = 'en-US';
+          rec.interimResults = true;
+          dictating = true;
+          if (dictationStatus) dictationStatus.textContent = 'Listening...';
+          dictateBtn.classList.add('bg-primary', 'text-on-primary');
+          rec.onresult = (ev) => {
+            const transcript = Array.from(ev.results).map(r => r[0].transcript).join('');
+            commandInput.value = transcript;
+          };
+          rec.onend = () => {
+            dictating = false;
+            if (dictationStatus) dictationStatus.textContent = 'Mic Ready';
+            dictateBtn.classList.remove('bg-primary', 'text-on-primary');
+            const finalText = commandInput.value.trim();
+            if (finalText) {
+              appendChatTurn(finalText, true);
+              commandInput.value = '';
+            }
+          };
+          rec.start();
+          return;
+        }
+
+        // Simulated live voice-to-text fallback when browser speech API is unavailable
+        dictating = true;
+        if (dictationStatus) dictationStatus.textContent = 'Transcribing...';
+        dictateBtn.classList.add('bg-primary', 'text-on-primary');
+        const sample = 'Add a task to review the Q1 roadmap at 4 PM';
+        const words = sample.split(' ');
+        let idx = 0;
+        commandInput.value = '';
+        const timer = setInterval(() => {
+          commandInput.value += (idx > 0 ? ' ' : '') + words[idx];
+          idx++;
+          if (idx >= words.length) {
+            clearInterval(timer);
+            setTimeout(() => {
+              appendChatTurn(commandInput.value.trim(), true);
+              commandInput.value = '';
+              dictating = false;
+              if (dictationStatus) dictationStatus.textContent = 'Mic Ready';
+              dictateBtn.classList.remove('bg-primary', 'text-on-primary');
+            }, 350);
+          }
+        }, 140);
+      });
+
+      // Tabs
+      const tabs = document.querySelectorAll('.briefing-tab');
+      const panels = {
+        schedule: document.getElementById('panel-schedule'),
+        comms: document.getElementById('panel-comms')
+      };
+      tabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+          const target = tab.getAttribute('data-tab');
+          tabs.forEach(t => {
+            const active = t === tab;
+            t.setAttribute('aria-selected', String(active));
+            t.classList.toggle('bg-surface-container-high', active);
+            t.classList.toggle('text-primary', active);
+            t.classList.toggle('text-on-surface-variant', !active);
+          });
+          Object.entries(panels).forEach(([key, panel]) => {
+            if (panel) panel.hidden = key !== target;
+          });
+        });
+      });
+
+      // Task Management Interface
+      const taskList = document.getElementById('task-list');
+      const addTaskForm = document.getElementById('add-task-form');
+      const newTaskInput = document.getElementById('new-task-input');
+      const openTaskCount = document.getElementById('open-task-count');
+      const filterBtns = document.querySelectorAll('.task-filter-btn');
+      let activeFilter = 'all';
+
+      function updateTaskUI() {
+        const items = taskList ? Array.from(taskList.querySelectorAll('.task-item')) : [];
+        let openCount = 0;
+        items.forEach(item => {
+          const status = item.getAttribute('data-status');
+          if (status === 'open') openCount++;
+          item.hidden = activeFilter !== 'all' && status !== activeFilter;
+        });
+        if (openTaskCount) openTaskCount.textContent = `${openCount} open`;
+      }
+
+      function bindTaskItem(item) {
+        const cb = item.querySelector('.task-checkbox');
+        const title = item.querySelector('.task-title');
+        const tag = item.querySelector('.task-tag');
+        cb?.addEventListener('change', () => {
+          const done = cb.checked;
+          item.setAttribute('data-status', done ? 'done' : 'open');
+          title?.classList.toggle('line-through', done);
+          title?.classList.toggle('text-on-surface-variant', done);
+          title?.classList.toggle('text-on-surface', !done);
+          if (tag) {
+            tag.textContent = done ? 'Done' : 'Today';
+            tag.classList.toggle('text-secondary', done);
+            tag.classList.toggle('text-primary', !done);
+          }
+          updateTaskUI();
+        });
+      }
+
+      document.querySelectorAll('.task-item').forEach(bindTaskItem);
+
+      addTaskForm?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const title = newTaskInput.value.trim();
+        if (!title || !taskList) return;
+        const label = document.createElement('label');
+        label.setAttribute('data-status', 'open');
+        label.className = 'task-item flex items-center justify-between gap-gutter-sm rounded-lg bg-surface-container p-gutter-md border border-outline-variant cursor-pointer hover:bg-surface-container-high transition-colors duration-state-change';
+        label.innerHTML = `<div class="flex items-center gap-gutter-sm min-w-0"><input type="checkbox" class="task-checkbox rounded-sm bg-surface-container-lowest border-outline text-primary focus:ring-primary"><span data-design-text-token="body-md" class="task-title font-body text-body-md text-on-surface truncate"></span></div><span data-design-text-token="mono-sm" class="task-tag font-mono text-mono-sm text-primary shrink-0">Today</span>`;
+        label.querySelector('.task-title').textContent = title;
+        bindTaskItem(label);
+        taskList.prepend(label);
+        newTaskInput.value = '';
+        updateTaskUI();
+      });
+
+      filterBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeFilter = btn.getAttribute('data-filter') || 'all';
+          filterBtns.forEach(b => {
+            const active = b === btn;
+            b.classList.toggle('bg-surface-container-high', active);
+            b.classList.toggle('text-primary', active);
+            b.classList.toggle('text-on-surface-variant', !active);
+          });
+          updateTaskUI();
+        });
+      });
+
+      function bindToggle(btn) {
+        btn.addEventListener('click', () => {
+          const on = btn.getAttribute('aria-checked') === 'true';
+          const next = !on;
+          btn.setAttribute('aria-checked', String(next));
+          btn.classList.toggle('bg-secondary', next);
+          btn.classList.toggle('bg-surface-container-highest', !next);
+          const thumb = btn.querySelector('span');
+          if (thumb) {
+            thumb.classList.toggle('translate-x-5', next);
+            thumb.classList.toggle('translate-x-0', !next);
+            thumb.classList.toggle('bg-on-secondary', next);
+            thumb.classList.toggle('bg-outline', !next);
+          }
+          if (btn.id === 'focus-shield-toggle') {
+            document.getElementById('shield-status').textContent = next ? 'Active' : 'Off';
+          }
+        });
+      }
+      document.querySelectorAll('.device-toggle, #focus-shield-toggle').forEach(bindToggle);
+
+      const deployBtn = document.getElementById('approve-deploy-btn');
+      deployBtn?.addEventListener('click', () => {
+        deployBtn.querySelector('span').textContent = 'Brief Opened';
+        deployBtn.disabled = true;
+        deployBtn.classList.add('opacity-60');
+      });
+
+      // Voice & Gesture Configuration
+      const captureBtns = document.querySelectorAll('.capture-mode-btn');
+      const captureLabel = document.getElementById('capture-mode-label');
+      captureBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          captureBtns.forEach(b => {
+            const active = b === btn;
+            b.classList.toggle('bg-surface-container-high', active);
+            b.classList.toggle('text-primary', active);
+            b.classList.toggle('text-on-surface-variant', !active);
+          });
+          if (captureLabel) captureLabel.textContent = btn.getAttribute('data-capture') || '';
+        });
+      });
+
+      const micSensSlider = document.getElementById('mic-sens-slider');
+      const micSensLabel = document.getElementById('mic-sens-label');
+      micSensSlider?.addEventListener('input', () => {
+        if (micSensLabel) micSensLabel.textContent = `${micSensSlider.value}%`;
+      });
+    })();
+  </script>
+
+
+</body></html>

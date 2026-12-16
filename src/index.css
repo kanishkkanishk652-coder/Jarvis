@@ -1,0 +1,90 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-primary: #FFD165;
+  --color-on-primary: #3F2E00;
+  --color-primary-container: #EAB308;
+  --color-on-primary-container: #251A00;
+  --color-secondary: #4FDBC8;
+  --color-on-secondary: #003731;
+  --color-secondary-container: #005048;
+  --color-on-secondary-container: #71F8E4;
+  --color-tertiary: #ADDDFF;
+  --color-on-tertiary: #00344C;
+  --color-tertiary-container: #004C6C;
+  --color-on-tertiary-container: #C7E7FF;
+  --color-error: #FFB4AB;
+  --color-on-error: #690005;
+  --color-error-container: #93000A;
+  --color-on-error-container: #FFDAD6;
+  --color-background: #141312;
+  --color-on-background: #E6E1DF;
+  --color-surface: #141312;
+  --color-surface-dim: #0F0E0D;
+  --color-surface-bright: #3B3937;
+  --color-surface-container-lowest: #0F0E0D;
+  --color-surface-container-low: #1D1B1A;
+  --color-surface-container: #211F1E;
+  --color-surface-container-high: #2B2A28;
+  --color-surface-container-highest: #363433;
+  --color-on-surface: #E6E1DF;
+  --color-surface-variant: #4F4633;
+  --color-on-surface-variant: #D3C5AC;
+  --color-outline: #9B8F79;
+  --color-outline-variant: #382F1E;
+  --color-inverse-surface: #E6E1DF;
+  --color-inverse-on-surface: #32302F;
+  --color-inverse-primary: #785A00;
+
+  --font-display: "Mona Sans", sans-serif;
+  --font-headline: "Mona Sans", sans-serif;
+  --font-title: "Mona Sans", sans-serif;
+  --font-body: "Commissioner", sans-serif;
+  --font-label: "Commissioner", sans-serif;
+  --font-mono: "Red Hat Mono", monospace;
+
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 16px;
+  --spacing-gutter-lg: 24px;
+  --spacing-gutter-xl: 32px;
+  --spacing-section: 40px;
+  --spacing-page-margin: 24px;
+}
+
+@layer base {
+  body {
+    background-color: #141312;
+    color: #E6E1DF;
+    font-family: "Commissioner", sans-serif;
+  }
+}
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+}
+
+/* Custom subtle scrollbars for Smoked Bronze HUD */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0F0E0D;
+}
+::-webkit-scrollbar-thumb {
+  background: #382F1E;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9B8F79;
+}

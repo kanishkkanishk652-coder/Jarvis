@@ -1,0 +1,184 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  type User,
+} from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+
+export const SCOPES = [
+  'https://www.googleapis.com/auth/calendar.events.readonly',
+  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/gmail.compose',
+];
+
+const provider = new GoogleAuthProvider();
+for (const scope of SCOPES) {
+  provider.addScope(scope);
+}
+
+const TOKEN_STORAGE_KEY = 'jarvis_google_access_token';
+const TOKEN_EXPIRY_KEY = 'jarvis_google_access_exp';
+
+let isSigningIn = false;
+
+function readStoredAccessToken(): string | null {
+  try {
+    const token = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    const exp = Number(window.sessionStorage.getItem(TOKEN_EXPIRY_KEY) || 0);
+    if (token && (!exp || Date.now() < exp)) {
+      return token;
+    }
+    window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    window.sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeStoredAccessToken(token: string) {
+  try {
+    window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    window.sessionStorage.setItem(
+      TOKEN_EXPIRY_KEY,
+      String(Date.now() + 50 * 60 * 1000)
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let cachedAccessToken: string | null =
+  typeof window !== 'undefined' ? readStoredAccessToken() : null;
+
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+testConnection();
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((p) => ({
+          providerId: p.providerId,
+          email: p.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export function initAuth(
+  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthFailure?: () => void
+) {
+  return onAuthStateChanged(auth, async (user: User | null) => {
+    if (user) {
+      if (!cachedAccessToken) {
+        cachedAccessToken = readStoredAccessToken();
+      }
+      if (!isSigningIn) {
+        onAuthSuccess?.(user, cachedAccessToken || '');
+      }
+    } else {
+      clearAccessToken();
+      onAuthFailure?.();
+    }
+  });
+}
+
+export async function googleSignIn(): Promise<{
+  user: User;
+  accessToken: string;
+} | null> {
+  if (isSigningIn) return null;
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Failed to get access token from Google Sign-In');
+    }
+    cachedAccessToken = credential.accessToken;
+    writeStoredAccessToken(cachedAccessToken);
+    return { user: result.user, accessToken: cachedAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export function getAccessToken(): string | null {
+  if (!cachedAccessToken && typeof window !== 'undefined') {
+    cachedAccessToken = readStoredAccessToken();
+  }
+  return cachedAccessToken;
+}
+
+export function clearAccessToken() {
+  cachedAccessToken = null;
+  try {
+    window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    window.sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function logout() {
+  await auth.signOut();
+  clearAccessToken();
+}

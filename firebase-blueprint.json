@@ -1,0 +1,211 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Synced Jarvis workstation preferences, Focus Shield state, and voice/gesture configuration for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "focusShield": { "type": "boolean" },
+        "spokenReplies": { "type": "boolean" },
+        "voiceName": {
+          "type": "string",
+          "enum": ["Kore", "Puck", "Charon", "Fenrir", "Zephyr"],
+          "maxLength": 24
+        },
+        "captureMode": {
+          "type": "string",
+          "enum": ["Wake \"Jarvis\"", "Push-to-Talk", "Whisper Mode"],
+          "maxLength": 32
+        },
+        "micSensitivity": { "type": "number" },
+        "palmWaveMute": { "type": "boolean" },
+        "airPinchScroll": { "type": "boolean" },
+        "gazeToWake": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "focusShield",
+        "spokenReplies",
+        "voiceName",
+        "captureMode",
+        "micSensitivity",
+        "palmWaveMute",
+        "airPinchScroll",
+        "gazeToWake",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceTask": {
+      "title": "WorkspaceTask",
+      "description": "Synced user task item in the Jarvis Task Manager.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "done"],
+          "maxLength": 16
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "status", "tag", "createdAt", "updatedAt"]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "Synced Jarvis chat or voice transcript turn.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "maxLength": 16
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "source": {
+          "type": "string",
+          "enum": ["voice", "text", "system"],
+          "maxLength": 16
+        },
+        "timestampLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "actionsApplied": {
+          "type": "array"
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "text", "source", "timestampLabel", "createdAt"]
+    },
+    "WorkItem": {
+      "title": "WorkItem",
+      "description": "Synced Instagram, YouTube, or general Work Project deliverable managed with Jarvis.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["instagram", "youtube", "work"],
+          "maxLength": 24
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "tags": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["idea", "drafted", "ready", "published"],
+          "maxLength": 24
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "platform", "format", "title", "content", "tags", "status", "createdAt", "updatedAt"]
+    },
+    "BuiltWebsite": {
+      "title": "BuiltWebsite",
+      "description": "Standalone responsive website built and edited by voice with Jarvis.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "prompt": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "html": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150000
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "prompt", "html", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-user synced workstation settings and voice/gesture config."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/WorkspaceTask" },
+      "description": "Per-user synced task items."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "Per-user synced Jarvis conversation history."
+    },
+    "/users/{userId}/workItems/{itemId}": {
+      "schema": { "$ref": "#/entities/WorkItem" },
+      "description": "Per-user synced Instagram, YouTube, and Work Hub items."
+    },
+    "/users/{userId}/websites/{siteId}": {
+      "schema": { "$ref": "#/entities/BuiltWebsite" },
+      "description": "Per-user synced websites built and edited by voice."
+    }
+  }
+}

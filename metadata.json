@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis Command Center — Neural Core",
+  "description": "Personal AI workstation command center with a 3D holographic neural core, live voice dictation, daily briefing, task manager, and spatial gesture controls.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

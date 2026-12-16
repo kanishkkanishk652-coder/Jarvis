@@ -1,0 +1,2128 @@
+import type { User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BriefDetailModal } from './components/BriefDetailModal';
+import { CreatorWorkHubCard } from './components/CreatorWorkHubCard';
+import { DailyBriefingCard } from './components/DailyBriefingCard';
+import { LeftNavRail } from './components/LeftNavRail';
+import { NeuralCorePanel } from './components/NeuralCorePanel';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { ScreenGuardCard } from './components/ScreenGuardCard';
+import { SendEmailModal } from './components/SendEmailModal';
+import { SignedOutLaunchScreen } from './components/SignedOutLaunchScreen';
+import { SystemSetupModal } from './components/SystemSetupModal';
+import { TaskManagerCard } from './components/TaskManagerCard';
+import { TaskShortcutsCard } from './components/TaskShortcutsCard';
+import { TopTelemetryBar } from './components/TopTelemetryBar';
+import { VoiceGestureCard } from './components/VoiceGestureCard';
+import { WebsiteBuilderCard } from './components/WebsiteBuilderCard';
+import { INITIAL_VOICE_CONFIG } from './data/initialWorkspace';
+import {
+  clearAccessToken,
+  db,
+  googleSignIn,
+  handleFirestoreError,
+  initAuth,
+  logout,
+  OperationType,
+} from './lib/firebase';
+import { useJarvisLive, type LiveVoiceStatus } from './lib/useJarvisLive';
+import type {
+  BriefingTab,
+  BuiltWebsite,
+  ChatMessage,
+  CommItem,
+  DocumentMistake,
+  EmailDraftPayload,
+  GmailDraftItem,
+  JarvisAction,
+  NavSection,
+  NotificationItem,
+  ScheduleItem,
+  TaskFilter,
+  TaskItem,
+  VoiceGestureConfig,
+  WorkItem,
+  WorkPlatform,
+  WorkStatus,
+} from './types/jarvis';
+
+function formatNowTime(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+function makeDocId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export default function App() {
+  // Auth & Token State
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(true);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+
+  // Navigation & Filters
+  const [activeSection, setActiveSection] = useState<NavSection>('neural-core');
+  const [briefingTab, setBriefingTab] = useState<BriefingTab>('schedule');
+  const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
+
+  // Workspace Data (Calendar & Gmail)
+  const [schedule, setSchedule] = useState<ScheduleItem[]>([]);
+  const [comms, setComms] = useState<CommItem[]>([]);
+  const [gmailDrafts, setGmailDrafts] = useState<GmailDraftItem[]>([]);
+  const [loadingSchedule, setLoadingSchedule] = useState(false);
+  const [loadingComms, setLoadingComms] = useState(false);
+  const [loadingDrafts, setLoadingDrafts] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [commsError, setCommsError] = useState<string | null>(null);
+
+  // Cloud Synced State (Firestore)
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [workItems, setWorkItems] = useState<WorkItem[]>([]);
+  const [focusShield, setFocusShield] = useState<boolean>(true);
+  const [voiceConfig, setVoiceConfig] =
+    useState<VoiceGestureConfig>(INITIAL_VOICE_CONFIG);
+  const hasSettingsDocRef = useRef(false);
+  const sliderSaveTimeoutRef = useRef<number | null>(null);
+
+  // UI & Assistant State
+  const [listening, setListening] = useState(true);
+  const [thinking, setThinking] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [selectedScheduleItem, setSelectedScheduleItem] =
+    useState<ScheduleItem | null>(null);
+  const [emailDraft, setEmailDraft] = useState<EmailDraftPayload | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [sendingEmail, setSendingEmail] = useState(false);
+  const [sendEmailError, setSendEmailError] = useState<string | null>(null);
+  const [draftStatusMessage, setDraftStatusMessage] = useState<string | null>(null);
+
+  // Screen Watch & Document Guard State
+  const [mistakes, setMistakes] = useState<DocumentMistake[]>([]);
+  const [inspectingDoc, setInspectingDoc] = useState(false);
+  const [lastScanSummary, setLastScanSummary] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+
+  // Voice Website Builder State
+  const [websites, setWebsites] = useState<BuiltWebsite[]>([]);
+  const [activeWebsiteId, setActiveWebsiteId] = useState<string | null>(null);
+  const [buildingWebsite, setBuildingWebsite] = useState(false);
+  const [websiteSummary, setWebsiteSummary] = useState<string | null>(null);
+  const [websiteError, setWebsiteError] = useState<string | null>(null);
+  const [websiteUndoMap, setWebsiteUndoMap] = useState<Record<string, string>>({});
+
+  // Telemetry & Focus Timer
+  const [latencyMs, setLatencyMs] = useState(14);
+  const [cpuPercent, setCpuPercent] = useState(28);
+  const [aiHealth, setAiHealth] = useState<{
+    aiConfigured: boolean;
+    provider: string | null;
+    liveVoiceSupported: boolean;
+  }>({
+    aiConfigured: true,
+    provider: null,
+    liveVoiceSupported: true,
+  });
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
+  const [focusTimerSeconds, setFocusTimerSeconds] = useState<number | null>(null);
+  const [focusTimerRunning, setFocusTimerRunning] = useState(false);
+
+  // Spoken TTS Playback
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const taskInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Latest state refs for Live Voice callbacks
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+  const workItemsRef = useRef(workItems);
+  workItemsRef.current = workItems;
+  const websitesRef = useRef(websites);
+  websitesRef.current = websites;
+  const activeWebsiteIdRef = useRef(activeWebsiteId);
+  activeWebsiteIdRef.current = activeWebsiteId;
+  const websiteUndoMapRef = useRef(websiteUndoMap);
+  websiteUndoMapRef.current = websiteUndoMap;
+  const liveStatusRef = useRef<LiveVoiceStatus>('idle');
+  const scheduleRef = useRef(schedule);
+  scheduleRef.current = schedule;
+  const commsRef = useRef(comms);
+  commsRef.current = comms;
+  const focusShieldRef = useRef(focusShield);
+  focusShieldRef.current = focusShield;
+  const voiceConfigRef = useRef(voiceConfig);
+  voiceConfigRef.current = voiceConfig;
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
+  const userRef = useRef(user);
+  userRef.current = user;
+
+  // Auth listener
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (signedInUser, token) => {
+        setUser(signedInUser);
+        setAccessToken(token);
+        setNeedsAuth(false);
+        setIsCheckingAuth(false);
+      },
+      () => {
+        setUser(null);
+        setAccessToken(null);
+        setNeedsAuth(true);
+        setIsCheckingAuth(false);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  // Measure real server ping & active AI engine status on mount
+  useEffect(() => {
+    let active = true;
+    const measurePing = async () => {
+      const start = performance.now();
+      try {
+        const res = await fetch('/api/health');
+        if (res.ok && active) {
+          setLatencyMs(Math.max(1, Math.round(performance.now() - start)));
+          const data = await res.json().catch(() => null);
+          if (data && active) {
+            setAiHealth({
+              aiConfigured: Boolean(data.aiConfigured),
+              provider: typeof data.provider === 'string' ? data.provider : null,
+              liveVoiceSupported: Boolean(data.liveVoiceSupported),
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+    void measurePing();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Fetch Google Calendar, Gmail inbox & Gmail drafts when authenticated
+  const fetchGmailDrafts = useCallback(async (token: string) => {
+    setLoadingDrafts(true);
+    try {
+      const res = await fetch('/api/workspace/gmail/drafts', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        clearAccessToken();
+        setAccessToken(null);
+        setCommsError('Google Workspace session expired. Click Reconnect Google to refresh Gmail.');
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setGmailDrafts(Array.isArray(data.drafts) ? data.drafts : []);
+      }
+    } catch {
+      // ignore draft fetch failure
+    } finally {
+      setLoadingDrafts(false);
+    }
+  }, []);
+
+  const fetchWorkspaceData = useCallback(async (token: string) => {
+    setLoadingSchedule(true);
+    setLoadingComms(true);
+    setLoadingDrafts(true);
+    setScheduleError(null);
+    setCommsError(null);
+
+    const [calRes, gmailRes, draftsRes] = await Promise.allSettled([
+      fetch('/api/workspace/calendar', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      fetch('/api/workspace/gmail', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      fetch('/api/workspace/gmail/drafts', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    ]);
+
+    if (calRes.status === 'fulfilled') {
+      const res = calRes.value;
+      if (res.status === 401) {
+        clearAccessToken();
+        setAccessToken(null);
+        setScheduleError('Google Workspace session expired. Click Reconnect Google to sync Calendar.');
+      } else if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setScheduleError(err.error || 'Could not load Google Calendar events.');
+      } else {
+        const data = await res.json();
+        const events: ScheduleItem[] = Array.isArray(data.events) ? data.events : [];
+        setSchedule(events);
+        if (events.length > 0) {
+          setNotifications((prev) => {
+            if (prev.some((n) => n.id === `cal-${events[0].id}`)) return prev;
+            return [
+              {
+                id: `cal-${events[0].id}`,
+                title: events[0].title,
+                detail: `${events[0].time} · ${events[0].subtitle}`,
+                time: events[0].time,
+                read: false,
+                tone: 'primary',
+              },
+              ...prev.slice(0, 6),
+            ];
+          });
+        }
+      }
+    } else {
+      setScheduleError('Network error while loading Google Calendar.');
+    }
+    setLoadingSchedule(false);
+
+    if (gmailRes.status === 'fulfilled') {
+      const res = gmailRes.value;
+      if (res.status === 401) {
+        clearAccessToken();
+        setAccessToken(null);
+        setCommsError('Google Workspace session expired. Click Reconnect Google to sync Gmail.');
+      } else if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setCommsError(err.error || 'Could not load Gmail messages.');
+      } else {
+        const data = await res.json();
+        const items: CommItem[] = Array.isArray(data.comms) ? data.comms : [];
+        setComms(items);
+        const unreadItem = items.find((m) => m.unread);
+        if (unreadItem) {
+          setNotifications((prev) => {
+            if (prev.some((n) => n.id === `mail-${unreadItem.id}`)) return prev;
+            return [
+              {
+                id: `mail-${unreadItem.id}`,
+                title: `Email from ${unreadItem.sender}`,
+                detail: unreadItem.subject || unreadItem.message,
+                time: unreadItem.timestamp,
+                read: false,
+                tone: 'secondary',
+              },
+              ...prev.slice(0, 6),
+            ];
+          });
+        }
+      }
+    } else {
+      setCommsError('Network error while loading Gmail.');
+    }
+    setLoadingComms(false);
+
+    if (draftsRes.status === 'fulfilled' && draftsRes.value.ok) {
+      const dData = await draftsRes.value.json().catch(() => ({}));
+      setGmailDrafts(Array.isArray(dData.drafts) ? dData.drafts : []);
+    }
+    setLoadingDrafts(false);
+  }, []);
+
+  useEffect(() => {
+    if (needsAuth) return;
+    if (accessToken) {
+      void fetchWorkspaceData(accessToken);
+    } else {
+      setScheduleError('Connect Google Workspace to sync your live Calendar.');
+      setCommsError('Connect Google Workspace to sync Gmail inbox & drafts.');
+    }
+  }, [needsAuth, accessToken, fetchWorkspaceData]);
+
+  // Firestore real-time cloud sync when signed in
+  const uid = user?.uid;
+  useEffect(() => {
+    if (needsAuth || !uid) return;
+
+    const settingsRef = doc(db, 'users', uid);
+    const unsubSettings = onSnapshot(
+      settingsRef,
+      (snap) => {
+        if (snap.exists()) {
+          hasSettingsDocRef.current = true;
+          const d = snap.data();
+          if (typeof d.focusShield === 'boolean') setFocusShield(d.focusShield);
+          setVoiceConfig((prev) => ({
+            ...prev,
+            captureMode: d.captureMode ?? prev.captureMode,
+            micSensitivity:
+              typeof d.micSensitivity === 'number'
+                ? d.micSensitivity
+                : prev.micSensitivity,
+            palmWaveMute:
+              typeof d.palmWaveMute === 'boolean'
+                ? d.palmWaveMute
+                : prev.palmWaveMute,
+            airPinchScroll:
+              typeof d.airPinchScroll === 'boolean'
+                ? d.airPinchScroll
+                : prev.airPinchScroll,
+            gazeToWake:
+              typeof d.gazeToWake === 'boolean' ? d.gazeToWake : prev.gazeToWake,
+            spokenReplies:
+              typeof d.spokenReplies === 'boolean'
+                ? d.spokenReplies
+                : prev.spokenReplies,
+            voiceName: d.voiceName ?? prev.voiceName,
+          }));
+        } else {
+          hasSettingsDocRef.current = false;
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+      }
+    );
+
+    const tasksQuery = query(
+      collection(db, 'users', uid, 'tasks'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    const unsubTasks = onSnapshot(
+      tasksQuery,
+      (snap) => {
+        const syncedTasks: TaskItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            title: String(data.title ?? ''),
+            status: data.status === 'done' ? 'done' : 'open',
+            tag: String(data.tag ?? 'Today'),
+          };
+        });
+        setTasks(syncedTasks);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/tasks`);
+      }
+    );
+
+    const messagesQuery = query(
+      collection(db, 'users', uid, 'messages'),
+      orderBy('createdAt', 'asc'),
+      limit(40)
+    );
+    const unsubMessages = onSnapshot(
+      messagesQuery,
+      (snap) => {
+        const syncedMessages: ChatMessage[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            role: data.role === 'user' ? 'user' : 'assistant',
+            text: String(data.text ?? ''),
+            source:
+              data.source === 'voice' || data.source === 'system'
+                ? data.source
+                : 'text',
+            timestamp: String(data.timestampLabel ?? '00:00'),
+            actionsApplied: Array.isArray(data.actionsApplied)
+              ? data.actionsApplied.map(String)
+              : undefined,
+          };
+        });
+        setMessages(syncedMessages);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/messages`);
+      }
+    );
+
+    const workItemsQuery = query(
+      collection(db, 'users', uid, 'workItems'),
+      orderBy('updatedAt', 'desc'),
+      limit(40)
+    );
+    const unsubWorkItems = onSnapshot(
+      workItemsQuery,
+      (snap) => {
+        const synced: WorkItem[] = snap.docs.map((d) => {
+          const data = d.data();
+          const plat =
+            data.platform === 'instagram' || data.platform === 'youtube'
+              ? data.platform
+              : 'work';
+          const status: WorkStatus =
+            data.status === 'drafted' ||
+            data.status === 'ready' ||
+            data.status === 'published'
+              ? data.status
+              : 'idea';
+          return {
+            id: d.id,
+            platform: plat,
+            format: String(data.format ?? 'Document'),
+            title: String(data.title ?? ''),
+            content: String(data.content ?? ''),
+            tags: String(data.tags ?? ''),
+            status,
+          };
+        });
+        setWorkItems(synced);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/workItems`);
+      }
+    );
+
+    const websitesQuery = query(
+      collection(db, 'users', uid, 'websites'),
+      orderBy('updatedAt', 'desc'),
+      limit(20)
+    );
+    const unsubWebsites = onSnapshot(
+      websitesQuery,
+      (snap) => {
+        const syncedSites: BuiltWebsite[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            title: String(data.title ?? 'Untitled Website'),
+            prompt: String(data.prompt ?? ''),
+            html: String(data.html ?? ''),
+          };
+        });
+        setWebsites(syncedSites);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/websites`);
+      }
+    );
+
+    return () => {
+      unsubSettings();
+      unsubTasks();
+      unsubMessages();
+      unsubWorkItems();
+      unsubWebsites();
+    };
+  }, [needsAuth, uid]);
+
+  // Countdown timer tick
+  useEffect(() => {
+    if (!focusTimerRunning || focusTimerSeconds === null) return;
+    if (focusTimerSeconds <= 0) {
+      setFocusTimerRunning(false);
+      setNotifications((prev) => [
+        {
+          id: `notif-timer-${Date.now()}`,
+          title: 'Deep Focus Complete',
+          detail: 'Your focus session has ended. Take a short break.',
+          time: 'Just now',
+          read: false,
+          tone: 'secondary',
+        },
+        ...prev,
+      ]);
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setFocusTimerSeconds((prev) => (prev === null || prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [focusTimerRunning, focusTimerSeconds]);
+
+  // Persist user settings cleanly to Firestore
+  const persistSettings = useCallback(
+    async (nextFocusShield: boolean, nextVoiceConfig: VoiceGestureConfig) => {
+      const currentUid = userRef.current?.uid;
+      if (!currentUid) return;
+      const ref = doc(db, 'users', currentUid);
+      try {
+        if (!hasSettingsDocRef.current) {
+          hasSettingsDocRef.current = true;
+          await setDoc(ref, {
+            uid: currentUid,
+            focusShield: nextFocusShield,
+            spokenReplies: nextVoiceConfig.spokenReplies,
+            voiceName: nextVoiceConfig.voiceName,
+            captureMode: nextVoiceConfig.captureMode,
+            micSensitivity: nextVoiceConfig.micSensitivity,
+            palmWaveMute: nextVoiceConfig.palmWaveMute,
+            airPinchScroll: nextVoiceConfig.airPinchScroll,
+            gazeToWake: nextVoiceConfig.gazeToWake,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, {
+            focusShield: nextFocusShield,
+            spokenReplies: nextVoiceConfig.spokenReplies,
+            voiceName: nextVoiceConfig.voiceName,
+            captureMode: nextVoiceConfig.captureMode,
+            micSensitivity: nextVoiceConfig.micSensitivity,
+            palmWaveMute: nextVoiceConfig.palmWaveMute,
+            airPinchScroll: nextVoiceConfig.airPinchScroll,
+            gazeToWake: nextVoiceConfig.gazeToWake,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `users/${currentUid}`);
+      }
+    },
+    []
+  );
+
+  const handleToggleFocusShield = () => {
+    const next = !focusShield;
+    setFocusShield(next);
+    void persistSettings(next, voiceConfig);
+  };
+
+  const handleVoiceConfigChange = (next: VoiceGestureConfig) => {
+    const sensitivityOnlyChanged =
+      next.micSensitivity !== voiceConfig.micSensitivity &&
+      next.captureMode === voiceConfig.captureMode &&
+      next.spokenReplies === voiceConfig.spokenReplies &&
+      next.voiceName === voiceConfig.voiceName &&
+      next.palmWaveMute === voiceConfig.palmWaveMute &&
+      next.airPinchScroll === voiceConfig.airPinchScroll &&
+      next.gazeToWake === voiceConfig.gazeToWake;
+
+    setVoiceConfig(next);
+
+    if (sensitivityOnlyChanged) {
+      if (sliderSaveTimeoutRef.current) {
+        clearTimeout(sliderSaveTimeoutRef.current);
+      }
+      sliderSaveTimeoutRef.current = window.setTimeout(() => {
+        void persistSettings(focusShieldRef.current, next);
+      }, 600);
+    } else {
+      void persistSettings(focusShield, next);
+    }
+  };
+
+  const handleAddTask = useCallback(async (title: string, tag = 'Today') => {
+    const currentUid = userRef.current?.uid;
+    const cleanTitle = title.trim().slice(0, 200);
+    const cleanTag = (tag.trim() || 'Today').slice(0, 32);
+    if (!cleanTitle || !currentUid) return;
+
+    const id = makeDocId('task');
+    try {
+      await setDoc(doc(db, 'users', currentUid, 'tasks', id), {
+        ownerId: currentUid,
+        title: cleanTitle,
+        status: 'open',
+        tag: cleanTag,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `users/${currentUid}/tasks/${id}`
+      );
+    }
+  }, []);
+
+  const handleToggleTask = useCallback(async (id: string) => {
+    const currentUid = userRef.current?.uid;
+    const target = tasksRef.current.find((t) => t.id === id);
+    if (!currentUid || !target) return;
+
+    const nextDone = target.status !== 'done';
+    const nextStatus = nextDone ? 'done' : 'open';
+    const nextTag = nextDone
+      ? 'Done'
+      : target.tag === 'Done'
+        ? 'Today'
+        : target.tag;
+
+    try {
+      await updateDoc(doc(db, 'users', currentUid, 'tasks', id), {
+        status: nextStatus,
+        tag: nextTag,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `users/${currentUid}/tasks/${id}`
+      );
+    }
+  }, []);
+
+  const handleDeleteTask = useCallback(async (id: string) => {
+    const currentUid = userRef.current?.uid;
+    if (!currentUid) return;
+    try {
+      await deleteDoc(doc(db, 'users', currentUid, 'tasks', id));
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `users/${currentUid}/tasks/${id}`
+      );
+    }
+  }, []);
+
+  const saveMessageToCloud = useCallback(
+    async (msg: Omit<ChatMessage, 'id'>) => {
+      const currentUid = userRef.current?.uid;
+      if (!currentUid) return;
+      const id = makeDocId('msg');
+      const payload: Record<string, unknown> = {
+        ownerId: currentUid,
+        role: msg.role,
+        text: msg.text.slice(0, 4000),
+        source: msg.source || 'text',
+        timestampLabel: msg.timestamp.slice(0, 16),
+        createdAt: serverTimestamp(),
+      };
+      if (msg.actionsApplied && msg.actionsApplied.length > 0) {
+        payload.actionsApplied = msg.actionsApplied.slice(0, 10);
+      }
+      try {
+        await setDoc(doc(db, 'users', currentUid, 'messages', id), payload);
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.CREATE,
+          `users/${currentUid}/messages/${id}`
+        );
+      }
+    },
+    []
+  );
+
+  const stopSpeaking = useCallback(() => {
+    if (activeAudioRef.current) {
+      activeAudioRef.current.pause();
+      activeAudioRef.current.currentTime = 0;
+      activeAudioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingMessageId(null);
+  }, []);
+
+  const speakMessage = useCallback(
+    async (msg: ChatMessage) => {
+      stopSpeaking();
+      setSpeakingMessageId(msg.id);
+      try {
+        const res = await fetch('/api/jarvis/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: msg.text,
+            voice: voiceConfigRef.current.voiceName,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Voice playback unavailable.');
+        }
+
+        if (data.fallbackBrowserSpeech || !data.audioBase64) {
+          if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            const utter = new SpeechSynthesisUtterance(msg.text.slice(0, 1000));
+            utter.rate = 1.02;
+            utter.onend = () => setSpeakingMessageId(null);
+            utter.onerror = () => setSpeakingMessageId(null);
+            window.speechSynthesis.speak(utter);
+            return;
+          }
+          setSpeakingMessageId(null);
+          return;
+        }
+
+        const audio = new Audio(
+          `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`
+        );
+        activeAudioRef.current = audio;
+        audio.onended = () => {
+          if (activeAudioRef.current === audio) {
+            activeAudioRef.current = null;
+            setSpeakingMessageId(null);
+          }
+        };
+        audio.onerror = () => {
+          if (activeAudioRef.current === audio) {
+            activeAudioRef.current = null;
+            setSpeakingMessageId(null);
+          }
+        };
+        await audio.play();
+      } catch (err) {
+        setSpeakingMessageId(null);
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to play spoken reply.'
+        );
+      }
+    },
+    [stopSpeaking]
+  );
+
+  const handleCreateWorkItem = useCallback(
+    async (payload: {
+      platform: WorkPlatform;
+      format: string;
+      title: string;
+      content: string;
+      tags: string;
+      status?: WorkStatus;
+    }) => {
+      const currentUid = userRef.current?.uid;
+      const cleanTitle = payload.title.trim().slice(0, 160);
+      if (!currentUid || !cleanTitle) return;
+
+      const id = makeDocId('work');
+      const status: WorkStatus =
+        payload.status === 'drafted' ||
+        payload.status === 'ready' ||
+        payload.status === 'published'
+          ? payload.status
+          : 'drafted';
+
+      try {
+        await setDoc(doc(db, 'users', currentUid, 'workItems', id), {
+          ownerId: currentUid,
+          platform: payload.platform,
+          format: (payload.format.trim() || 'Document').slice(0, 40),
+          title: cleanTitle,
+          content: payload.content.slice(0, 8000),
+          tags: payload.tags.slice(0, 300),
+          status,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.CREATE,
+          `users/${currentUid}/workItems/${id}`
+        );
+      }
+    },
+    []
+  );
+
+  const handleUpdateWorkItem = useCallback(
+    async (
+      id: string,
+      patch: Partial<Pick<WorkItem, 'title' | 'content' | 'tags' | 'status' | 'format'>>
+    ) => {
+      const currentUid = userRef.current?.uid;
+      if (!currentUid) return;
+      const updatePayload: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (typeof patch.title === 'string') {
+        const cleanTitle = patch.title.trim().slice(0, 160);
+        if (!cleanTitle) return;
+        updatePayload.title = cleanTitle;
+      }
+      if (typeof patch.content === 'string') {
+        updatePayload.content = patch.content.slice(0, 8000);
+      }
+      if (typeof patch.tags === 'string') {
+        updatePayload.tags = patch.tags.slice(0, 300);
+      }
+      if (typeof patch.format === 'string') {
+        updatePayload.format = (patch.format.trim() || 'Document').slice(0, 40);
+      }
+      if (patch.status) {
+        updatePayload.status = patch.status;
+      }
+
+      try {
+        await updateDoc(doc(db, 'users', currentUid, 'workItems', id), updatePayload);
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `users/${currentUid}/workItems/${id}`
+        );
+      }
+    },
+    []
+  );
+
+  const handleDeleteWorkItem = useCallback(async (id: string) => {
+    const currentUid = userRef.current?.uid;
+    if (!currentUid) return;
+    try {
+      await deleteDoc(doc(db, 'users', currentUid, 'workItems', id));
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `users/${currentUid}/workItems/${id}`
+      );
+    }
+  }, []);
+
+  const saveEmailDraftToGmail = useCallback(
+    async (payload: EmailDraftPayload, openModal = true): Promise<EmailDraftPayload | null> => {
+      const token = accessTokenRef.current;
+      if (!token) {
+        setBriefingTab('comms');
+        setCommsError('Connect Google Workspace to save and send Gmail drafts.');
+        if (openModal) {
+          setEmailDraft(payload);
+          setSendEmailError('Connect Google Workspace in Daily Briefing before saving to Gmail Drafts.');
+        }
+        return null;
+      }
+
+      setSavingDraft(true);
+      setSendEmailError(null);
+      setDraftStatusMessage(null);
+
+      try {
+        const isUpdate = Boolean(payload.draftId);
+        const url = isUpdate
+          ? `/api/workspace/gmail/drafts/${encodeURIComponent(payload.draftId!)}`
+          : '/api/workspace/gmail/drafts';
+
+        const res = await fetch(url, {
+          method: isUpdate ? 'PUT' : 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            to: payload.to,
+            subject: payload.subject,
+            body: payload.body,
+            threadId: payload.threadId,
+          }),
+        });
+
+        if (res.status === 401) {
+          clearAccessToken();
+          setAccessToken(null);
+          setCommsError('Google Workspace session expired. Click Reconnect Google to save Gmail drafts.');
+          if (openModal) {
+            setEmailDraft(payload);
+            setSendEmailError('Google session expired. Click Reconnect Google in Daily Briefing to save your draft.');
+          }
+          return null;
+        }
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Failed to save draft inside Gmail.');
+        }
+
+        const savedPayload: EmailDraftPayload = {
+          ...payload,
+          draftId: data.draftId || payload.draftId,
+          threadId: data.threadId || payload.threadId,
+          savedInGmail: true,
+        };
+
+        if (openModal) {
+          setEmailDraft(savedPayload);
+          setDraftStatusMessage('Draft saved inside your Gmail Drafts. Nothing will be sent until you confirm.');
+        }
+
+        void fetchGmailDrafts(token);
+        return savedPayload;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to save draft inside Gmail.';
+        if (openModal) {
+          setEmailDraft(payload);
+          setSendEmailError(msg);
+        } else {
+          setErrorMessage(msg);
+        }
+        return null;
+      } finally {
+        setSavingDraft(false);
+      }
+    },
+    [fetchGmailDrafts]
+  );
+
+  const runWebsiteGeneration = useCallback(
+    async (opts: {
+      mode: 'build' | 'edit';
+      prompt: string;
+      titleOverride?: string;
+    }) => {
+      const currentUid = userRef.current?.uid;
+      const cleanPrompt = opts.prompt.trim().slice(0, 1000);
+      if (!cleanPrompt || !currentUid) return;
+
+      const currentList = websitesRef.current;
+      const currentActive =
+        currentList.find((w) => w.id === activeWebsiteIdRef.current) ??
+        currentList[0] ??
+        null;
+
+      const effectiveMode: 'build' | 'edit' =
+        opts.mode === 'edit' && currentActive ? 'edit' : 'build';
+
+      setBuildingWebsite(true);
+      setWebsiteError(null);
+      setWebsiteSummary(null);
+
+      try {
+        const res = await fetch('/api/jarvis/website', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: effectiveMode,
+            prompt: cleanPrompt,
+            currentTitle:
+              effectiveMode === 'edit' ? currentActive?.title : opts.titleOverride,
+            currentHtml:
+              effectiveMode === 'edit' ? currentActive?.html : undefined,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Failed to generate website.');
+        }
+
+        const title =
+          String(data.title || opts.titleOverride || 'Custom Website')
+            .trim()
+            .slice(0, 140) || 'Custom Website';
+        const html = String(data.html || '').slice(0, 150000);
+        const summary = String(data.summary || '').trim();
+        if (!html) {
+          throw new Error('Generated website HTML was empty.');
+        }
+
+        if (effectiveMode === 'edit' && currentActive) {
+          setWebsiteUndoMap((prev) => ({
+            ...prev,
+            [currentActive.id]: currentActive.html,
+          }));
+          await updateDoc(doc(db, 'users', currentUid, 'websites', currentActive.id), {
+            title,
+            prompt: cleanPrompt,
+            html,
+            updatedAt: serverTimestamp(),
+          });
+          setActiveWebsiteId(currentActive.id);
+        } else {
+          const siteId = makeDocId('site');
+          await setDoc(doc(db, 'users', currentUid, 'websites', siteId), {
+            ownerId: currentUid,
+            title,
+            prompt: cleanPrompt,
+            html,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          setActiveWebsiteId(siteId);
+        }
+
+        setWebsiteSummary(
+          summary || `${effectiveMode === 'edit' ? 'Updated' : 'Built'} "${title}".`
+        );
+
+        if (
+          summary &&
+          voiceConfigRef.current.spokenReplies &&
+          liveStatusRef.current !== 'live'
+        ) {
+          void speakMessage({
+            id: makeDocId('web-tts'),
+            role: 'assistant',
+            timestamp: formatNowTime(),
+            text: summary,
+          });
+        }
+      } catch (err) {
+        setWebsiteError(
+          err instanceof Error ? err.message : 'Unable to build or edit website.'
+        );
+      } finally {
+        setBuildingWebsite(false);
+      }
+    },
+    [speakMessage]
+  );
+
+  const handleUndoWebsiteEdit = useCallback(async (siteId: string) => {
+    const currentUid = userRef.current?.uid;
+    const prevHtml = websiteUndoMapRef.current[siteId];
+    if (!currentUid || !prevHtml) return;
+    try {
+      await updateDoc(doc(db, 'users', currentUid, 'websites', siteId), {
+        html: prevHtml.slice(0, 150000),
+        updatedAt: serverTimestamp(),
+      });
+      setWebsiteUndoMap((prev) => {
+        const next = { ...prev };
+        delete next[siteId];
+        return next;
+      });
+      setWebsiteSummary('Reverted website to its previous version.');
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        `users/${currentUid}/websites/${siteId}`
+      );
+    }
+  }, []);
+
+  const handleDeleteWebsite = useCallback(async (siteId: string) => {
+    const currentUid = userRef.current?.uid;
+    if (!currentUid) return;
+    try {
+      await deleteDoc(doc(db, 'users', currentUid, 'websites', siteId));
+      setWebsiteUndoMap((prev) => {
+        const next = { ...prev };
+        delete next[siteId];
+        return next;
+      });
+      if (activeWebsiteIdRef.current === siteId) {
+        setActiveWebsiteId(null);
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `users/${currentUid}/websites/${siteId}`
+      );
+    }
+  }, []);
+
+  const applyJarvisActions = useCallback(
+    (actions: JarvisAction[]): string[] => {
+      const appliedLabels: string[] = [];
+
+      for (const action of actions) {
+        if (action.name === 'add_task') {
+          const title = String(action.args.title ?? '').trim();
+          const tag = String(action.args.tag ?? 'Today').trim() || 'Today';
+          if (title) {
+            void handleAddTask(title, tag);
+            appliedLabels.push(`Added task: "${title}"`);
+          }
+        } else if (action.name === 'complete_task') {
+          const queryText = String(action.args.titleQuery ?? '').toLowerCase();
+          if (queryText) {
+            const match = tasksRef.current.find(
+              (t) =>
+                t.status === 'open' && t.title.toLowerCase().includes(queryText)
+            );
+            if (match) {
+              void handleToggleTask(match.id);
+              appliedLabels.push(`Completed "${match.title}"`);
+            }
+          }
+        } else if (action.name === 'defer_open_tasks') {
+          const currentUid = userRef.current?.uid;
+          if (currentUid) {
+            for (const t of tasksRef.current) {
+              if (t.status === 'open') {
+                void updateDoc(doc(db, 'users', currentUid, 'tasks', t.id), {
+                  tag: 'Tomorrow',
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          }
+          appliedLabels.push('Open tasks tagged Tomorrow');
+        } else if (action.name === 'toggle_focus_shield') {
+          const enabled = Boolean(action.args.enabled);
+          setFocusShield(enabled);
+          void persistSettings(enabled, voiceConfigRef.current);
+          appliedLabels.push(`Focus Shield ${enabled ? 'Active' : 'Off'}`);
+        } else if (action.name === 'start_focus_timer') {
+          const mins = Math.max(
+            1,
+            Math.min(120, Number(action.args.minutes) || 25)
+          );
+          setFocusTimerSeconds(mins * 60);
+          setFocusTimerRunning(true);
+          setFocusShield(true);
+          void persistSettings(true, voiceConfigRef.current);
+          appliedLabels.push(`Started ${mins}m Deep Focus timer`);
+        } else if (action.name === 'open_briefing_tab') {
+          const tab = action.args.tab === 'comms' ? 'comms' : 'schedule';
+          setBriefingTab(tab);
+          appliedLabels.push(`Opened ${tab === 'comms' ? 'Gmail' : 'Schedule'}`);
+        } else if (action.name === 'open_review_brief') {
+          if (scheduleRef.current.length > 0) {
+            setSelectedScheduleItem(scheduleRef.current[0]);
+            appliedLabels.push(`Opened ${scheduleRef.current[0].title}`);
+          }
+        } else if (action.name === 'compose_gmail_draft') {
+          const subject = String(action.args.subject ?? 'Draft from Jarvis').trim();
+          const body = String(action.args.body ?? '').trim();
+          const to = String(action.args.to ?? '').trim();
+          const recipientName = String(action.args.recipientName ?? to ?? 'Recipient').trim();
+          const threadId = action.args.threadId ? String(action.args.threadId) : undefined;
+          if (body) {
+            setBriefingTab('comms');
+            void saveEmailDraftToGmail(
+              {
+                to,
+                recipientName,
+                subject,
+                body,
+                threadId,
+              },
+              true
+            );
+            appliedLabels.push(`Saved Gmail draft: "${subject}"`);
+          }
+        } else if (action.name === 'create_work_item') {
+          const rawPlat = String(action.args.platform ?? 'work').toLowerCase();
+          const platform: WorkPlatform =
+            rawPlat === 'instagram' || rawPlat === 'youtube' ? rawPlat : 'work';
+          const format = String(action.args.format ?? 'Document').trim();
+          const title = String(action.args.title ?? '').trim();
+          const content = String(action.args.content ?? '').trim();
+          const tags = String(action.args.tags ?? '').trim();
+          const rawStatus = String(action.args.status ?? 'drafted').toLowerCase();
+          const status: WorkStatus =
+            rawStatus === 'idea' || rawStatus === 'ready' || rawStatus === 'published'
+              ? rawStatus
+              : 'drafted';
+          if (title) {
+            void handleCreateWorkItem({
+              platform,
+              format,
+              title,
+              content,
+              tags,
+              status,
+            });
+            appliedLabels.push(`Created ${platform} item: "${title}"`);
+          }
+        } else if (action.name === 'update_work_item_status') {
+          const q = String(action.args.titleQuery ?? '').toLowerCase();
+          const rawStatus = String(action.args.status ?? '').toLowerCase();
+          const nextStatus: WorkStatus =
+            rawStatus === 'idea' ||
+            rawStatus === 'drafted' ||
+            rawStatus === 'ready' ||
+            rawStatus === 'published'
+              ? rawStatus
+              : 'ready';
+          const match = workItemsRef.current.find((w) =>
+            w.title.toLowerCase().includes(q)
+          );
+          if (match) {
+            void handleUpdateWorkItem(match.id, { status: nextStatus });
+            appliedLabels.push(`Marked "${match.title}" as ${nextStatus}`);
+          }
+        } else if (action.name === 'build_website') {
+          const prompt = String(action.args.prompt ?? '').trim();
+          const title = String(action.args.title ?? '').trim();
+          if (prompt) {
+            void runWebsiteGeneration({
+              mode: 'build',
+              prompt,
+              titleOverride: title || undefined,
+            });
+            appliedLabels.push(`Building website: "${title || 'Custom Website'}"`);
+          }
+        } else if (action.name === 'edit_website') {
+          const instruction = String(action.args.instruction ?? '').trim();
+          if (instruction) {
+            void runWebsiteGeneration({
+              mode: 'edit',
+              prompt: instruction,
+            });
+            appliedLabels.push('Editing active website');
+          }
+        }
+      }
+
+      return appliedLabels;
+    },
+    [
+      handleAddTask,
+      handleCreateWorkItem,
+      handleToggleTask,
+      handleUpdateWorkItem,
+      persistSettings,
+      runWebsiteGeneration,
+      saveEmailDraftToGmail,
+    ]
+  );
+
+  const getWorkspaceContext = useCallback(() => {
+    const activeSite =
+      websitesRef.current.find((w) => w.id === activeWebsiteIdRef.current) ??
+      websitesRef.current[0] ??
+      null;
+
+    return {
+      userName: userRef.current?.displayName || 'User',
+      focusShield: focusShieldRef.current,
+      captureMode: voiceConfigRef.current.captureMode,
+      activeWebsite: activeSite
+        ? { id: activeSite.id, title: activeSite.title }
+        : null,
+      schedule: scheduleRef.current.map((s) => ({
+        time: s.time,
+        title: s.title,
+        subtitle: s.subtitle,
+      })),
+      comms: commsRef.current.slice(0, 6).map((c) => ({
+        sender: c.sender,
+        senderEmail: c.senderEmail,
+        subject: c.subject,
+        threadId: c.threadId,
+        timestamp: c.timestamp,
+        unread: c.unread,
+        message: c.message,
+      })),
+      tasks: tasksRef.current.map((t) => ({
+        title: t.title,
+        status: t.status,
+        tag: t.tag,
+      })),
+      workItems: workItemsRef.current.slice(0, 10).map((w) => ({
+        platform: w.platform,
+        format: w.format,
+        title: w.title,
+        status: w.status,
+      })),
+    };
+  }, []);
+
+  const {
+    liveStatus,
+    liveUserDraft,
+    liveAssistantDraft,
+    screenSharing,
+    screenStream,
+    startWakeListener,
+    stopWakeListener,
+    startLiveSession,
+    stopLiveSession,
+    startScreenWatch,
+    stopScreenWatch,
+  } = useJarvisLive({
+    voiceName: voiceConfig.voiceName,
+    wakeWordEnabled: voiceConfig.captureMode === 'Wake "Jarvis"',
+    liveVoiceSupported: aiHealth.liveVoiceSupported,
+    getWorkspaceContext,
+    onAction: (action) => {
+      applyJarvisActions([action]);
+    },
+    onMistake: (caught) => {
+      if (!caught.issue.trim()) return;
+      const entry: DocumentMistake = {
+        id: makeDocId('mistake'),
+        documentContext: caught.documentContext || 'Shared Screen',
+        issue: caught.issue.trim(),
+        severity: caught.severity,
+        suggestedFix: caught.suggestedFix.trim(),
+        timestamp: formatNowTime(),
+        source: 'live-screen',
+      };
+      setMistakes((prev) => {
+        const duplicate = prev.some(
+          (m) => m.issue.toLowerCase() === entry.issue.toLowerCase()
+        );
+        if (duplicate) return prev;
+        return [entry, ...prev.slice(0, 24)];
+      });
+      setNotifications((prev) => [
+        {
+          id: `doc-${entry.id}`,
+          title: `Document mistake caught`,
+          detail: entry.issue,
+          time: entry.timestamp,
+          read: false,
+          tone: entry.severity === 'high' ? 'tertiary' : 'primary',
+        },
+        ...prev.slice(0, 6),
+      ]);
+    },
+    onTurnTranscript: (role, text) => {
+      void saveMessageToCloud({
+        role,
+        source: role === 'user' ? 'voice' : 'text',
+        timestamp: formatNowTime(),
+        text,
+      });
+    },
+    onError: (msg) => {
+      setErrorMessage(msg);
+    },
+  });
+  liveStatusRef.current = liveStatus;
+
+  const handleInspectFile = useCallback(async (file: File) => {
+    setInspectingDoc(true);
+    setScanError(null);
+    setLastScanSummary(null);
+
+    try {
+      const fileName = file.name || 'pasted-screenshot.png';
+      const isTextDoc =
+        file.type.startsWith('text/') ||
+        file.type === 'application/json' ||
+        /\.(txt|md|csv|json|ts|tsx|js)$/i.test(fileName);
+
+      let payload: Record<string, string>;
+      if (isTextDoc) {
+        const textContent = await file.text();
+        payload = { fileName, textContent };
+      } else {
+        const dataBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = typeof reader.result === 'string' ? reader.result : '';
+            const base64 = result.split(',')[1] || '';
+            if (!base64) reject(new Error('Could not read file contents.'));
+            else resolve(base64);
+          };
+          reader.onerror = () => reject(new Error('Failed to read file.'));
+          reader.readAsDataURL(file);
+        });
+        payload = {
+          fileName,
+          mimeType: file.type || 'image/png',
+          dataBase64,
+        };
+      }
+
+      const res = await fetch('/api/jarvis/inspect-document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Document inspection failed.');
+      }
+
+      const detected: DocumentMistake[] = Array.isArray(data.mistakes)
+        ? data.mistakes
+            .filter((m: { issue?: string }) => Boolean(m?.issue?.trim()))
+            .map(
+              (m: {
+                issue: string;
+                severity?: 'high' | 'medium' | 'low';
+                location?: string;
+                suggestedFix?: string;
+              }) => ({
+                id: makeDocId('scan'),
+                documentContext: String(data.documentContext || fileName),
+                issue: m.issue.trim(),
+                severity:
+                  m.severity === 'high' || m.severity === 'low'
+                    ? m.severity
+                    : 'medium',
+                location: m.location?.trim() || undefined,
+                suggestedFix: String(m.suggestedFix ?? '').trim(),
+                timestamp: formatNowTime(),
+                source: 'document-scan' as const,
+              })
+            )
+        : [];
+
+      if (detected.length > 0) {
+        setMistakes((prev) => [...detected, ...prev].slice(0, 30));
+      }
+
+      const summaryText =
+        data.summary ||
+        (detected.length === 0
+          ? `No mistakes found in ${fileName}.`
+          : `Found ${detected.length} issue(s) in ${fileName}.`);
+      setLastScanSummary(summaryText);
+
+      if (
+        detected.length > 0 &&
+        voiceConfigRef.current.spokenReplies &&
+        liveStatus !== 'live'
+      ) {
+        void speakMessage({
+          id: makeDocId('scan-tts'),
+          role: 'assistant',
+          timestamp: formatNowTime(),
+          text: `I caught ${detected.length} ${detected.length === 1 ? 'mistake' : 'mistakes'} in ${data.documentContext || fileName}. ${detected[0].issue}`,
+        });
+      }
+    } catch (err) {
+      setScanError(
+        err instanceof Error ? err.message : 'Unable to inspect document.'
+      );
+    } finally {
+      setInspectingDoc(false);
+    }
+  }, [liveStatus, speakMessage]);
+
+  const handleLogin = async () => {
+    if (isLoggingIn) return;
+    setIsLoggingIn(true);
+    setAuthNotice(null);
+    try {
+      const result = await googleSignIn();
+      if (result) {
+        setUser(result.user);
+        setAccessToken(result.accessToken);
+        setScheduleError(null);
+        setCommsError(null);
+        setNeedsAuth(false);
+      }
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-blocked') {
+        const msg =
+          'Your browser blocked the Google sign-in pop-up. Please allow pop-ups for this site or open the app in a new tab, then try again.';
+        setAuthNotice(msg);
+        if (!needsAuth) {
+          setScheduleError(msg);
+          setCommsError(msg);
+        }
+      } else if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        setAuthNotice('Google sign-in was cancelled. Click Sign in with Google when ready.');
+      } else {
+        setAuthNotice(
+          'Unable to complete Google sign-in. Please allow pop-ups and try again.'
+        );
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    stopSpeaking();
+    stopWakeListener();
+    stopLiveSession(false);
+    await logout();
+    setUser(null);
+    setAccessToken(null);
+    setSchedule([]);
+    setComms([]);
+    setGmailDrafts([]);
+    setTasks([]);
+    setMessages([]);
+    setWorkItems([]);
+    setWebsites([]);
+    setActiveWebsiteId(null);
+    setWebsiteUndoMap({});
+    setWebsiteSummary(null);
+    setWebsiteError(null);
+    setNeedsAuth(true);
+  };
+
+  const handleSelectSection = (section: NavSection) => {
+    setActiveSection(section);
+    if (section === 'briefing') {
+      setBriefingTab('schedule');
+    }
+    const target = document.getElementById(section);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (section === 'task-manager') {
+      window.setTimeout(() => taskInputRef.current?.focus(), 250);
+    }
+  };
+
+  const handleSendMessage = async (
+    text: string,
+    source: 'voice' | 'text' = 'text'
+  ) => {
+    const trimmed = text.trim();
+    if (!trimmed || thinking) return;
+
+    setErrorMessage(null);
+    const nowLabel = formatNowTime();
+    void saveMessageToCloud({
+      role: 'user',
+      source,
+      timestamp: nowLabel,
+      text: trimmed,
+    });
+
+    setThinking(true);
+    setCpuPercent(42);
+
+    try {
+      const response = await fetch('/api/jarvis/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: trimmed,
+          history: messages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
+          workspaceContext: getWorkspaceContext(),
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Jarvis Neural Core request failed.');
+      }
+
+      if (typeof data.latencyMs === 'number') {
+        setLatencyMs(Math.max(12, Math.min(999, Math.round(data.latencyMs / 20))));
+      }
+
+      const actions: JarvisAction[] = Array.isArray(data.actions)
+        ? data.actions
+        : [];
+      const appliedLabels = applyJarvisActions(actions);
+
+      const botMsg: ChatMessage = {
+        id: makeDocId('msg'),
+        role: 'assistant',
+        timestamp: formatNowTime(),
+        text: data.reply,
+        actionsApplied: appliedLabels.length > 0 ? appliedLabels : undefined,
+      };
+
+      await saveMessageToCloud(botMsg);
+
+      if (voiceConfigRef.current.spokenReplies && liveStatus !== 'live') {
+        void speakMessage(botMsg);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach Jarvis Neural Core.'
+      );
+    } finally {
+      setThinking(false);
+      setCpuPercent(28);
+    }
+  };
+
+  const handleRunMorningRoutine = () => {
+    void handleSendMessage(
+      'Run my morning routine: summarize my upcoming Google Calendar events, unread Gmail messages, and open tasks.',
+      'text'
+    );
+  };
+
+  const handleDraftReplyWithJarvis = async (comm: CommItem) => {
+    setErrorMessage(null);
+    setThinking(true);
+    try {
+      const response = await fetch('/api/jarvis/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: `Write only the body text for a concise, polite email reply to ${comm.sender} (${comm.senderEmail || 'unknown email'}) regarding "${comm.subject || comm.message}". Do not include Subject: or explanations.`,
+          history: [],
+          workspaceContext: getWorkspaceContext(),
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to draft reply.');
+      }
+      const subject = comm.subject?.startsWith('Re:')
+        ? comm.subject
+        : `Re: ${comm.subject || 'Your message'}`;
+      const bodyText = String(data.reply || '').trim();
+      await saveEmailDraftToGmail(
+        {
+          to: comm.senderEmail || '',
+          recipientName: comm.sender,
+          subject,
+          body: bodyText,
+          threadId: comm.threadId,
+        },
+        true
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to draft reply.'
+      );
+    } finally {
+      setThinking(false);
+    }
+  };
+
+  const handleDeleteGmailDraft = async (draftId: string) => {
+    if (!accessToken) {
+      setCommsError('Connect Google Workspace to manage Gmail drafts.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/workspace/gmail/drafts/${encodeURIComponent(draftId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (res.status === 401) {
+        clearAccessToken();
+        setAccessToken(null);
+        setCommsError('Google Workspace session expired. Click Reconnect Google to refresh Gmail.');
+        return;
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to delete Gmail draft.');
+      }
+      setGmailDrafts((prev) => prev.filter((d) => d.draftId !== draftId));
+      if (emailDraft?.draftId === draftId) {
+        setEmailDraft(null);
+      }
+    } catch (err) {
+      setSendEmailError(err instanceof Error ? err.message : 'Unable to delete draft.');
+    }
+  };
+
+  const handleConfirmSendEmail = async (payload: EmailDraftPayload) => {
+    if (!accessToken) {
+      setSendEmailError('Connect Google Workspace in Daily Briefing before sending emails.');
+      return;
+    }
+    setSendingEmail(true);
+    setSendEmailError(null);
+    setDraftStatusMessage(null);
+    try {
+      const url = payload.draftId
+        ? `/api/workspace/gmail/drafts/${encodeURIComponent(payload.draftId)}/send`
+        : '/api/workspace/gmail/send';
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          to: payload.to,
+          subject: payload.subject,
+          body: payload.body,
+          threadId: payload.threadId,
+        }),
+      });
+      if (res.status === 401) {
+        clearAccessToken();
+        setAccessToken(null);
+        setCommsError('Google Workspace session expired. Click Reconnect Google to send emails.');
+        setSendEmailError('Google session expired. Click Reconnect Google in Daily Briefing, then send again.');
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to send email.');
+      }
+
+      setEmailDraft(null);
+      if (payload.draftId) {
+        setGmailDrafts((prev) => prev.filter((d) => d.draftId !== payload.draftId));
+      }
+      void fetchWorkspaceData(accessToken);
+
+      await saveMessageToCloud({
+        role: 'assistant',
+        source: 'system',
+        timestamp: formatNowTime(),
+        text: `Sent email to ${payload.recipientName} (${payload.to}) via Gmail.`,
+        actionsApplied: [`Sent Gmail email: "${payload.subject}"`],
+      });
+    } catch (err) {
+      setSendEmailError(
+        err instanceof Error ? err.message : 'Failed to send Gmail email.'
+      );
+    } finally {
+      setSendingEmail(false);
+    }
+  };
+
+  const handleSelectNotification = (notif: NotificationItem) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n))
+    );
+    if (notif.id.startsWith('cal-') && schedule.length > 0) {
+      setBriefingTab('schedule');
+      setSelectedScheduleItem(schedule[0]);
+    } else if (notif.id.startsWith('mail-')) {
+      setBriefingTab('comms');
+    }
+  };
+
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-10 h-10 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+          <span className="font-mono text-[12px] text-on-surface-variant">
+            Initializing Jarvis Neural Core...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (needsAuth) {
+    return (
+      <SignedOutLaunchScreen
+        onSignIn={handleLogin}
+        isSigningIn={isLoggingIn}
+        notice={authNotice}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex bg-surface text-on-surface">
+      <LeftNavRail
+        activeSection={activeSection}
+        onSelectSection={handleSelectSection}
+        focusShield={focusShield}
+        onToggleFocusShield={handleToggleFocusShield}
+        userName={user?.displayName || 'Workspace User'}
+        userEmail={user?.email || ''}
+        onSignOut={handleSignOut}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopTelemetryBar
+          latencyMs={latencyMs}
+          cpuPercent={cpuPercent}
+          isBusy={thinking}
+          aiConfigured={aiHealth.aiConfigured}
+          aiProvider={aiHealth.provider}
+          onOpenSetupModal={() => setSetupModalOpen(true)}
+          onRunMorningRoutine={handleRunMorningRoutine}
+          notifications={notifications}
+          onMarkAllRead={() =>
+            setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+          }
+          onSelectNotification={handleSelectNotification}
+        />
+
+        <main className="flex-1 p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          {/* Left 4 Columns: Daily Briefing & Task Manager */}
+          <section id="briefing" className="xl:col-span-4 flex flex-col gap-6">
+            <DailyBriefingCard
+              activeTab={briefingTab}
+              onTabChange={setBriefingTab}
+              schedule={schedule}
+              comms={comms}
+              drafts={gmailDrafts}
+              loadingSchedule={loadingSchedule}
+              loadingComms={loadingComms}
+              loadingDrafts={loadingDrafts}
+              scheduleError={scheduleError}
+              commsError={commsError}
+              onRefresh={() => {
+                if (accessToken) void fetchWorkspaceData(accessToken);
+              }}
+              onReconnect={handleLogin}
+              onSelectScheduleItem={setSelectedScheduleItem}
+              onDraftReplyWithJarvis={handleDraftReplyWithJarvis}
+              onComposeReplyModal={(comm) => {
+                setSendEmailError(null);
+                setDraftStatusMessage(null);
+                setEmailDraft({
+                  to: comm.senderEmail || '',
+                  recipientName: comm.sender,
+                  subject: comm.subject?.startsWith('Re:')
+                    ? comm.subject
+                    : `Re: ${comm.subject || 'Your message'}`,
+                  body: '',
+                  threadId: comm.threadId,
+                });
+              }}
+              onComposeNewEmail={() => {
+                setSendEmailError(null);
+                setDraftStatusMessage(null);
+                setEmailDraft({
+                  to: '',
+                  recipientName: 'Recipient',
+                  subject: '',
+                  body: '',
+                });
+              }}
+              onOpenDraftModal={(draft) => {
+                setSendEmailError(null);
+                setDraftStatusMessage('Loaded from your Gmail Drafts.');
+                setEmailDraft({
+                  draftId: draft.draftId,
+                  to: draft.to,
+                  recipientName: draft.recipientName,
+                  subject: draft.subject,
+                  body: draft.body,
+                  threadId: draft.threadId,
+                  savedInGmail: true,
+                });
+              }}
+              onDeleteDraft={(draftId) => void handleDeleteGmailDraft(draftId)}
+            />
+
+            <TaskManagerCard
+              tasks={tasks}
+              filter={taskFilter}
+              onFilterChange={setTaskFilter}
+              onAddTask={(title) => void handleAddTask(title, 'Today')}
+              onToggleTask={(id) => void handleToggleTask(id)}
+              onDeleteTask={(id) => void handleDeleteTask(id)}
+              inputRef={taskInputRef}
+            />
+
+            <WebsiteBuilderCard
+              sites={websites.map((w) => ({
+                ...w,
+                previousHtml: websiteUndoMap[w.id],
+              }))}
+              activeSiteId={activeWebsiteId}
+              building={buildingWebsite}
+              summaryMessage={websiteSummary}
+              errorMessage={websiteError}
+              onSelectSite={setActiveWebsiteId}
+              onBuildWebsite={(prompt, title) =>
+                void runWebsiteGeneration({
+                  mode: 'build',
+                  prompt,
+                  titleOverride: title,
+                })
+              }
+              onEditWebsite={(instruction) =>
+                void runWebsiteGeneration({
+                  mode: 'edit',
+                  prompt: instruction,
+                })
+              }
+              onUndoEdit={(siteId) => void handleUndoWebsiteEdit(siteId)}
+              onDeleteSite={(siteId) => void handleDeleteWebsite(siteId)}
+            />
+          </section>
+
+          {/* Center 4 Columns: Holographic Golden Neural Core & Creator/Work Hub */}
+          <section id="neural-core" className="xl:col-span-4 flex flex-col gap-6">
+            <NeuralCorePanel
+              listening={listening}
+              onToggleListening={() => setListening((prev) => !prev)}
+              thinking={thinking}
+              liveStatus={liveStatus}
+              liveVoiceMode={aiHealth.liveVoiceSupported ? 'gemini' : 'universal'}
+              liveUserDraft={liveUserDraft}
+              liveAssistantDraft={liveAssistantDraft}
+              screenSharing={screenSharing}
+              wakeWordEnabled={voiceConfig.captureMode === 'Wake "Jarvis"'}
+              onStartWakeListener={startWakeListener}
+              onStopWakeListener={stopWakeListener}
+              onStartLiveSession={() => void startLiveSession()}
+              onStopLiveSession={() => stopLiveSession(false)}
+              onStartScreenWatch={() => void startScreenWatch()}
+              onStopScreenWatch={stopScreenWatch}
+              speakingMessageId={speakingMessageId}
+              spokenReplies={voiceConfig.spokenReplies}
+              onToggleSpokenReplies={() =>
+                handleVoiceConfigChange({
+                  ...voiceConfig,
+                  spokenReplies: !voiceConfig.spokenReplies,
+                })
+              }
+              onSpeakMessage={(msg) => void speakMessage(msg)}
+              onStopSpeaking={stopSpeaking}
+              messages={messages}
+              errorMessage={errorMessage}
+              onSendMessage={(text, source) => void handleSendMessage(text, source)}
+              onOpenReviewBrief={() => {
+                if (schedule.length > 0) setSelectedScheduleItem(schedule[0]);
+              }}
+              focusTimerSeconds={focusTimerSeconds}
+              focusTimerRunning={focusTimerRunning}
+              onToggleFocusTimer={() =>
+                setFocusTimerRunning((prev) => !prev)
+              }
+              onResetFocusTimer={() => {
+                setFocusTimerRunning(false);
+                setFocusTimerSeconds(null);
+              }}
+            />
+
+            <CreatorWorkHubCard
+              items={workItems}
+              busy={thinking}
+              onCreateBlank={(payload) => void handleCreateWorkItem(payload)}
+              onAskJarvisCreate={({ platform, format, topic }) => {
+                void handleSendMessage(
+                  `Create a ${platform} ${format} about "${topic}" using create_work_item. Include a strong hook, complete ready-to-use copy/script/plan, and relevant tags.`,
+                  'text'
+                );
+              }}
+              onUpdateItem={(id, patch) => void handleUpdateWorkItem(id, patch)}
+              onDeleteItem={(id) => void handleDeleteWorkItem(id)}
+              onPushToTasks={(item) =>
+                void handleAddTask(
+                  `${item.platform === 'instagram' ? 'IG' : item.platform === 'youtube' ? 'YT' : 'Work'}: ${item.title}`,
+                  'Today'
+                )
+              }
+              onDraftEmailFromWork={(item) => {
+                void saveEmailDraftToGmail(
+                  {
+                    to: '',
+                    recipientName: 'Partner / Client',
+                    subject: `${item.platform === 'instagram' ? 'Instagram' : item.platform === 'youtube' ? 'YouTube' : 'Project'}: ${item.title}`,
+                    body: item.content || `Sharing details for ${item.title}.`,
+                  },
+                  true
+                );
+              }}
+            />
+          </section>
+
+          {/* Right 4 Columns: Voice & Gesture + Task Shortcuts */}
+          <aside className="xl:col-span-4 flex flex-col gap-6">
+            <VoiceGestureCard
+              config={voiceConfig}
+              onChange={handleVoiceConfigChange}
+            />
+
+            <TaskShortcutsCard
+              disabled={thinking}
+              onNewTaskShortcut={() => {
+                setActiveSection('task-manager');
+                taskInputRef.current?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'center',
+                });
+                window.setTimeout(() => taskInputRef.current?.focus(), 200);
+              }}
+              onStart25mTimer={() => {
+                setFocusTimerSeconds(25 * 60);
+                setFocusTimerRunning(true);
+                setFocusShield(true);
+                void persistSettings(true, voiceConfig);
+                void saveMessageToCloud({
+                  role: 'assistant',
+                  source: 'system',
+                  timestamp: formatNowTime(),
+                  text: 'Started a 25-minute Deep Focus timer and activated Focus Shield.',
+                  actionsApplied: [
+                    'Started 25m Deep Focus timer',
+                    'Focus Shield Active',
+                  ],
+                });
+              }}
+              onStandupNote={() =>
+                void handleSendMessage(
+                  'Draft a daily standup update from my completed and open tasks',
+                  'text'
+                )
+              }
+              onDeferTasks={() => {
+                const openTasks = tasks.filter((t) => t.status === 'open');
+                if (user?.uid) {
+                  for (const t of openTasks) {
+                    void updateDoc(doc(db, 'users', user.uid, 'tasks', t.id), {
+                      tag: 'Tomorrow',
+                      updatedAt: serverTimestamp(),
+                    });
+                  }
+                }
+                void saveMessageToCloud({
+                  role: 'assistant',
+                  source: 'system',
+                  timestamp: formatNowTime(),
+                  text: 'Rescheduled your open tasks to Tomorrow.',
+                  actionsApplied: ['Open tasks tagged Tomorrow'],
+                });
+              }}
+            />
+
+            <ScreenGuardCard
+              screenSharing={screenSharing}
+              screenStream={screenStream}
+              liveStatus={liveStatus}
+              inspecting={inspectingDoc}
+              lastScanSummary={lastScanSummary}
+              scanError={scanError}
+              mistakes={mistakes}
+              onStartScreenWatch={() => void startScreenWatch()}
+              onStopScreenWatch={stopScreenWatch}
+              onInspectFile={(file) => void handleInspectFile(file)}
+              onAddFixTask={(m) => {
+                const tag = m.severity === 'high' ? 'High' : 'Today';
+                void handleAddTask(`Fix: ${m.issue}`, tag);
+              }}
+              onDismissMistake={(id) =>
+                setMistakes((prev) => prev.filter((item) => item.id !== id))
+              }
+              onClearMistakes={() => setMistakes([])}
+            />
+          </aside>
+        </main>
+      </div>
+
+      <BriefDetailModal
+        item={selectedScheduleItem}
+        onClose={() => setSelectedScheduleItem(null)}
+        onAskJarvisPrep={(item) =>
+          void handleSendMessage(
+            `Give me 3 concise talking points for "${item.title}" at ${item.time}.`,
+            'text'
+          )
+        }
+      />
+
+      <SendEmailModal
+        draft={emailDraft}
+        savingDraft={savingDraft}
+        sending={sendingEmail}
+        error={sendEmailError}
+        statusMessage={draftStatusMessage}
+        onClose={() => {
+          if (!sendingEmail && !savingDraft) setEmailDraft(null);
+        }}
+        onSaveDraft={(payload) => void saveEmailDraftToGmail(payload, true)}
+        onDeleteDraft={(draftId) => void handleDeleteGmailDraft(draftId)}
+        onConfirmSend={(payload) => void handleConfirmSendEmail(payload)}
+      />
+
+      <SystemSetupModal
+        open={setupModalOpen}
+        onClose={() => setSetupModalOpen(false)}
+        aiConfigured={aiHealth.aiConfigured}
+        aiProvider={aiHealth.provider}
+        liveVoiceSupported={aiHealth.liveVoiceSupported}
+        workspaceConnected={Boolean(accessToken)}
+        onReconnectWorkspace={() => {
+          setSetupModalOpen(false);
+          void handleLogin();
+        }}
+      />
+
+      <OfflineIndicator />
+    </div>
+  );
+}
