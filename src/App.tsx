@@ -1,4 +1,3 @@
-import type { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -32,11 +31,19 @@ import {
   clearAccessToken,
   db,
   googleSignIn,
+  googleSignInRedirect,
   handleFirestoreError,
   initAuth,
   logout,
   OperationType,
 } from './lib/firebase';
+import {
+  type AppUser,
+  isLocalDevAvailable,
+  loadLocalDevWorkspace,
+  MOCK_LOCAL_USER,
+  saveLocalDevWorkspace,
+} from './lib/localDev';
 import { useJarvisLive, type LiveVoiceStatus } from './lib/useJarvisLive';
 import type {
   BriefingTab,
@@ -73,7 +80,8 @@ export default function App() {
   const [needsAuth, setNeedsAuth] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [user, setUser] = useState<User | null>(null);
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
 
   // Navigation & Filters
@@ -184,6 +192,9 @@ export default function App() {
         setIsCheckingAuth(false);
       },
       () => {
+        if (userRef.current?.isLocalDev) {
+          return;
+        }
         setUser(null);
         setAccessToken(null);
         setNeedsAuth(true);
@@ -352,10 +363,11 @@ export default function App() {
     }
   }, [needsAuth, accessToken, fetchWorkspaceData]);
 
-  // Firestore real-time cloud sync when signed in
+  // Firestore real-time cloud sync when signed in (skipped in Offline Local Mode)
   const uid = user?.uid;
+  const isLocalDevUser = Boolean(user?.isLocalDev);
   useEffect(() => {
-    if (needsAuth || !uid) return;
+    if (needsAuth || !uid || isLocalDevUser) return;
 
     const settingsRef = doc(db, 'users', uid);
     const unsubSettings = onSnapshot(
@@ -520,7 +532,29 @@ export default function App() {
       unsubWorkItems();
       unsubWebsites();
     };
-  }, [needsAuth, uid]);
+  }, [needsAuth, uid, isLocalDevUser]);
+
+  // Persist Offline Local Mode workspace state to localStorage without touching Firestore
+  useEffect(() => {
+    if (needsAuth || !isLocalDevUser) return;
+    saveLocalDevWorkspace({
+      focusShield,
+      voiceConfig,
+      tasks,
+      messages,
+      workItems,
+      websites,
+    });
+  }, [
+    needsAuth,
+    isLocalDevUser,
+    focusShield,
+    voiceConfig,
+    tasks,
+    messages,
+    workItems,
+    websites,
+  ]);
 
   // Countdown timer tick
   useEffect(() => {
@@ -551,8 +585,9 @@ export default function App() {
   // Persist user settings cleanly to Firestore
   const persistSettings = useCallback(
     async (nextFocusShield: boolean, nextVoiceConfig: VoiceGestureConfig) => {
-      const currentUid = userRef.current?.uid;
-      if (!currentUid) return;
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
+      if (!currentUid || currentUser?.isLocalDev) return;
       const ref = doc(db, 'users', currentUid);
       try {
         if (!hasSettingsDocRef.current) {
@@ -620,12 +655,21 @@ export default function App() {
   };
 
   const handleAddTask = useCallback(async (title: string, tag = 'Today') => {
-    const currentUid = userRef.current?.uid;
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
     const cleanTitle = title.trim().slice(0, 200);
     const cleanTag = (tag.trim() || 'Today').slice(0, 32);
     if (!cleanTitle || !currentUid) return;
 
     const id = makeDocId('task');
+    if (currentUser?.isLocalDev) {
+      setTasks((prev) => [
+        { id, title: cleanTitle, status: 'open', tag: cleanTag },
+        ...prev,
+      ]);
+      return;
+    }
+
     try {
       await setDoc(doc(db, 'users', currentUid, 'tasks', id), {
         ownerId: currentUid,
@@ -645,7 +689,8 @@ export default function App() {
   }, []);
 
   const handleToggleTask = useCallback(async (id: string) => {
-    const currentUid = userRef.current?.uid;
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
     const target = tasksRef.current.find((t) => t.id === id);
     if (!currentUid || !target) return;
 
@@ -656,6 +701,15 @@ export default function App() {
       : target.tag === 'Done'
         ? 'Today'
         : target.tag;
+
+    if (currentUser?.isLocalDev) {
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === id ? { ...t, status: nextStatus, tag: nextTag } : t
+        )
+      );
+      return;
+    }
 
     try {
       await updateDoc(doc(db, 'users', currentUid, 'tasks', id), {
@@ -673,8 +727,13 @@ export default function App() {
   }, []);
 
   const handleDeleteTask = useCallback(async (id: string) => {
-    const currentUid = userRef.current?.uid;
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
     if (!currentUid) return;
+    if (currentUser?.isLocalDev) {
+      setTasks((prev) => prev.filter((t) => t.id !== id));
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'users', currentUid, 'tasks', id));
     } catch (error) {
@@ -686,11 +745,47 @@ export default function App() {
     }
   }, []);
 
+  const handleDeferOpenTasks = useCallback(() => {
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
+    if (!currentUid) return;
+    if (currentUser?.isLocalDev) {
+      setTasks((prev) =>
+        prev.map((t) => (t.status === 'open' ? { ...t, tag: 'Tomorrow' } : t))
+      );
+      return;
+    }
+    for (const t of tasksRef.current) {
+      if (t.status === 'open') {
+        void updateDoc(doc(db, 'users', currentUid, 'tasks', t.id), {
+          tag: 'Tomorrow',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  }, []);
+
   const saveMessageToCloud = useCallback(
     async (msg: Omit<ChatMessage, 'id'>) => {
-      const currentUid = userRef.current?.uid;
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
       if (!currentUid) return;
       const id = makeDocId('msg');
+      if (currentUser?.isLocalDev) {
+        const localMsg: ChatMessage = {
+          id,
+          role: msg.role,
+          text: msg.text.slice(0, 4000),
+          source: msg.source || 'text',
+          timestamp: msg.timestamp.slice(0, 16),
+          actionsApplied:
+            msg.actionsApplied && msg.actionsApplied.length > 0
+              ? msg.actionsApplied.slice(0, 10)
+              : undefined,
+        };
+        setMessages((prev) => [...prev.slice(-39), localMsg]);
+        return;
+      }
       const payload: Record<string, unknown> = {
         ownerId: currentUid,
         role: msg.role,
@@ -794,7 +889,8 @@ export default function App() {
       tags: string;
       status?: WorkStatus;
     }) => {
-      const currentUid = userRef.current?.uid;
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
       const cleanTitle = payload.title.trim().slice(0, 160);
       if (!currentUid || !cleanTitle) return;
 
@@ -805,15 +901,34 @@ export default function App() {
         payload.status === 'published'
           ? payload.status
           : 'drafted';
+      const cleanFormat = (payload.format.trim() || 'Document').slice(0, 40);
+      const cleanContent = payload.content.slice(0, 8000);
+      const cleanTags = payload.tags.slice(0, 300);
+
+      if (currentUser?.isLocalDev) {
+        setWorkItems((prev) => [
+          {
+            id,
+            platform: payload.platform,
+            format: cleanFormat,
+            title: cleanTitle,
+            content: cleanContent,
+            tags: cleanTags,
+            status,
+          },
+          ...prev,
+        ]);
+        return;
+      }
 
       try {
         await setDoc(doc(db, 'users', currentUid, 'workItems', id), {
           ownerId: currentUid,
           platform: payload.platform,
-          format: (payload.format.trim() || 'Document').slice(0, 40),
+          format: cleanFormat,
           title: cleanTitle,
-          content: payload.content.slice(0, 8000),
-          tags: payload.tags.slice(0, 300),
+          content: cleanContent,
+          tags: cleanTags,
           status,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -834,7 +949,8 @@ export default function App() {
       id: string,
       patch: Partial<Pick<WorkItem, 'title' | 'content' | 'tags' | 'status' | 'format'>>
     ) => {
-      const currentUid = userRef.current?.uid;
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
       if (!currentUid) return;
       const updatePayload: Record<string, unknown> = {
         updatedAt: serverTimestamp(),
@@ -857,6 +973,31 @@ export default function App() {
         updatePayload.status = patch.status;
       }
 
+      if (currentUser?.isLocalDev) {
+        setWorkItems((prev) =>
+          prev.map((item) => {
+            if (item.id !== id) return item;
+            return {
+              ...item,
+              ...(typeof updatePayload.title === 'string'
+                ? { title: updatePayload.title }
+                : {}),
+              ...(typeof updatePayload.content === 'string'
+                ? { content: updatePayload.content }
+                : {}),
+              ...(typeof updatePayload.tags === 'string'
+                ? { tags: updatePayload.tags }
+                : {}),
+              ...(typeof updatePayload.format === 'string'
+                ? { format: updatePayload.format }
+                : {}),
+              ...(patch.status ? { status: patch.status } : {}),
+            };
+          })
+        );
+        return;
+      }
+
       try {
         await updateDoc(doc(db, 'users', currentUid, 'workItems', id), updatePayload);
       } catch (error) {
@@ -871,8 +1012,13 @@ export default function App() {
   );
 
   const handleDeleteWorkItem = useCallback(async (id: string) => {
-    const currentUid = userRef.current?.uid;
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
     if (!currentUid) return;
+    if (currentUser?.isLocalDev) {
+      setWorkItems((prev) => prev.filter((w) => w.id !== id));
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'users', currentUid, 'workItems', id));
     } catch (error) {
@@ -973,7 +1119,8 @@ export default function App() {
       prompt: string;
       titleOverride?: string;
     }) => {
-      const currentUid = userRef.current?.uid;
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
       const cleanPrompt = opts.prompt.trim().slice(0, 1000);
       if (!cleanPrompt || !currentUid) return;
 
@@ -1024,23 +1171,40 @@ export default function App() {
             ...prev,
             [currentActive.id]: currentActive.html,
           }));
-          await updateDoc(doc(db, 'users', currentUid, 'websites', currentActive.id), {
-            title,
-            prompt: cleanPrompt,
-            html,
-            updatedAt: serverTimestamp(),
-          });
+          if (currentUser?.isLocalDev) {
+            setWebsites((prev) =>
+              prev.map((w) =>
+                w.id === currentActive.id
+                  ? { ...w, title, prompt: cleanPrompt, html }
+                  : w
+              )
+            );
+          } else {
+            await updateDoc(doc(db, 'users', currentUid, 'websites', currentActive.id), {
+              title,
+              prompt: cleanPrompt,
+              html,
+              updatedAt: serverTimestamp(),
+            });
+          }
           setActiveWebsiteId(currentActive.id);
         } else {
           const siteId = makeDocId('site');
-          await setDoc(doc(db, 'users', currentUid, 'websites', siteId), {
-            ownerId: currentUid,
-            title,
-            prompt: cleanPrompt,
-            html,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          if (currentUser?.isLocalDev) {
+            setWebsites((prev) => [
+              { id: siteId, title, prompt: cleanPrompt, html },
+              ...prev,
+            ]);
+          } else {
+            await setDoc(doc(db, 'users', currentUid, 'websites', siteId), {
+              ownerId: currentUid,
+              title,
+              prompt: cleanPrompt,
+              html,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
           setActiveWebsiteId(siteId);
         }
 
@@ -1072,12 +1236,26 @@ export default function App() {
   );
 
   const handleUndoWebsiteEdit = useCallback(async (siteId: string) => {
-    const currentUid = userRef.current?.uid;
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
     const prevHtml = websiteUndoMapRef.current[siteId];
     if (!currentUid || !prevHtml) return;
+    const restoredHtml = prevHtml.slice(0, 150000);
+    if (currentUser?.isLocalDev) {
+      setWebsites((prev) =>
+        prev.map((w) => (w.id === siteId ? { ...w, html: restoredHtml } : w))
+      );
+      setWebsiteUndoMap((prev) => {
+        const next = { ...prev };
+        delete next[siteId];
+        return next;
+      });
+      setWebsiteSummary('Reverted website to its previous version.');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'users', currentUid, 'websites', siteId), {
-        html: prevHtml.slice(0, 150000),
+        html: restoredHtml,
         updatedAt: serverTimestamp(),
       });
       setWebsiteUndoMap((prev) => {
@@ -1096,8 +1274,21 @@ export default function App() {
   }, []);
 
   const handleDeleteWebsite = useCallback(async (siteId: string) => {
-    const currentUid = userRef.current?.uid;
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
     if (!currentUid) return;
+    if (currentUser?.isLocalDev) {
+      setWebsites((prev) => prev.filter((w) => w.id !== siteId));
+      setWebsiteUndoMap((prev) => {
+        const next = { ...prev };
+        delete next[siteId];
+        return next;
+      });
+      if (activeWebsiteIdRef.current === siteId) {
+        setActiveWebsiteId(null);
+      }
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'users', currentUid, 'websites', siteId));
       setWebsiteUndoMap((prev) => {
@@ -1142,17 +1333,7 @@ export default function App() {
             }
           }
         } else if (action.name === 'defer_open_tasks') {
-          const currentUid = userRef.current?.uid;
-          if (currentUid) {
-            for (const t of tasksRef.current) {
-              if (t.status === 'open') {
-                void updateDoc(doc(db, 'users', currentUid, 'tasks', t.id), {
-                  tag: 'Tomorrow',
-                  updatedAt: serverTimestamp(),
-                });
-              }
-            }
-          }
+          handleDeferOpenTasks();
           appliedLabels.push('Open tasks tagged Tomorrow');
         } else if (action.name === 'toggle_focus_shield') {
           const enabled = Boolean(action.args.enabled);
@@ -1267,6 +1448,7 @@ export default function App() {
     [
       handleAddTask,
       handleCreateWorkItem,
+      handleDeferOpenTasks,
       handleToggleTask,
       handleUpdateWorkItem,
       persistSettings,
@@ -1487,6 +1669,7 @@ export default function App() {
     if (isLoggingIn) return;
     setIsLoggingIn(true);
     setAuthNotice(null);
+    setPopupBlocked(false);
     try {
       const result = await googleSignIn();
       if (result) {
@@ -1501,27 +1684,78 @@ export default function App() {
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
+      const rawMessage = err instanceof Error ? err.message : '';
+      let msg: string;
+
       if (code === 'auth/popup-blocked') {
-        const msg =
-          'Your browser blocked the Google sign-in pop-up. Please allow pop-ups for this site or open the app in a new tab, then try again.';
-        setAuthNotice(msg);
-        if (!needsAuth) {
-          setScheduleError(msg);
-          setCommsError(msg);
-        }
+        setPopupBlocked(true);
+        msg =
+          'Your browser blocked the Google sign-in pop-up. Allow pop-ups for this site, open the app in a new tab, or use full-page redirect sign-in.';
       } else if (
         code === 'auth/popup-closed-by-user' ||
         code === 'auth/cancelled-popup-request'
       ) {
-        setAuthNotice('Google sign-in was cancelled. Click Sign in with Google when ready.');
+        msg = 'Google sign-in was cancelled. Click Sign in with Google when ready.';
+      } else if (code === 'auth/unauthorized-domain') {
+        const host =
+          typeof window !== 'undefined' ? window.location.host : 'this domain';
+        msg = `Domain "${host}" is not authorized in Firebase Auth. Open https://localhost:3000 or add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+      } else if (code === 'auth/operation-not-allowed') {
+        msg =
+          'Google Sign-In is not enabled for this Firebase project. Enable Google in Firebase Console → Authentication → Sign-in method.';
+      } else if (code === 'auth/network-request-failed') {
+        msg =
+          'Network error connecting to Google/Firebase Auth. Check your connection and try again.';
+      } else if (code === 'auth/internal-error') {
+        msg =
+          'Google sign-in encountered a browser/origin error (auth/internal-error). Ensure you are on https://localhost:3000 and third-party popups are permitted.';
       } else {
-        setAuthNotice(
-          'Unable to complete Google sign-in. Please allow pop-ups and try again.'
-        );
+        msg =
+          rawMessage ||
+          `Unable to complete Google sign-in${code ? ` (${code})` : ''}. Please try again.`;
+      }
+
+      setAuthNotice(msg);
+      if (!needsAuth) {
+        setScheduleError(msg);
+        setCommsError(msg);
       }
     } finally {
       setIsLoggingIn(false);
     }
+  };
+
+  const handleLoginRedirect = async () => {
+    if (isLoggingIn) return;
+    setIsLoggingIn(true);
+    setAuthNotice(null);
+    setPopupBlocked(false);
+    try {
+      await googleSignInRedirect();
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to start Google redirect sign-in.';
+      setAuthNotice(msg);
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleEnterOfflineLocalMode = () => {
+    if (!isLocalDevAvailable()) return;
+    const saved = loadLocalDevWorkspace();
+    setAuthNotice(null);
+    setFocusShield(saved.focusShield);
+    setVoiceConfig(saved.voiceConfig);
+    setTasks(saved.tasks);
+    setMessages(saved.messages);
+    setWorkItems(saved.workItems);
+    setWebsites(saved.websites);
+    setUser(MOCK_LOCAL_USER);
+    setAccessToken(null);
+    setNeedsAuth(false);
+    setIsCheckingAuth(false);
   };
 
   const handleSignOut = async () => {
@@ -1793,8 +2027,13 @@ export default function App() {
     return (
       <SignedOutLaunchScreen
         onSignIn={handleLogin}
+        onSignInRedirect={handleLoginRedirect}
+        onContinueLocalDev={
+          isLocalDevAvailable() ? handleEnterOfflineLocalMode : undefined
+        }
         isSigningIn={isLoggingIn}
         notice={authNotice}
+        popupBlocked={popupBlocked}
       />
     );
   }
@@ -1808,6 +2047,7 @@ export default function App() {
         onToggleFocusShield={handleToggleFocusShield}
         userName={user?.displayName || 'Workspace User'}
         userEmail={user?.email || ''}
+        isLocalDev={Boolean(user?.isLocalDev)}
         onSignOut={handleSignOut}
       />
 
@@ -2041,15 +2281,7 @@ export default function App() {
                 )
               }
               onDeferTasks={() => {
-                const openTasks = tasks.filter((t) => t.status === 'open');
-                if (user?.uid) {
-                  for (const t of openTasks) {
-                    void updateDoc(doc(db, 'users', user.uid, 'tasks', t.id), {
-                      tag: 'Tomorrow',
-                      updatedAt: serverTimestamp(),
-                    });
-                  }
-                }
+                handleDeferOpenTasks();
                 void saveMessageToCloud({
                   role: 'assistant',
                   source: 'system',

@@ -3,14 +3,20 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface SignedOutLaunchScreenProps {
   onSignIn: () => void;
+  onSignInRedirect?: () => void;
+  onContinueLocalDev?: () => void;
   isSigningIn: boolean;
   notice: string | null;
+  popupBlocked?: boolean;
 }
 
 export function SignedOutLaunchScreen({
   onSignIn,
+  onSignInRedirect,
+  onContinueLocalDev,
   isSigningIn,
   notice,
+  popupBlocked = false,
 }: SignedOutLaunchScreenProps) {
   return (
     <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-6">
@@ -94,9 +100,19 @@ export function SignedOutLaunchScreen({
         {notice && (
           <div
             role="alert"
-            className="w-full rounded-lg bg-error-container/60 border border-error/40 px-4 py-2.5 text-on-error-container font-body text-[13px]"
+            className="w-full rounded-lg bg-error-container/60 border border-error/40 px-4 py-2.5 text-on-error-container font-body text-[13px] flex flex-col items-center gap-2"
           >
-            {notice}
+            <span>{notice}</span>
+            {popupBlocked && onSignInRedirect && (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={onSignInRedirect}
+                className="font-label text-[12px] font-semibold underline text-primary hover:opacity-80 cursor-pointer disabled:opacity-60"
+              >
+                Use full-page Google redirect instead
+              </button>
+            )}
           </div>
         )}
 
@@ -132,6 +148,17 @@ export function SignedOutLaunchScreen({
           </svg>
           <span>{isSigningIn ? 'Connecting Google Workspace...' : 'Sign in with Google'}</span>
         </button>
+
+        {onContinueLocalDev && (
+          <button
+            type="button"
+            disabled={isSigningIn}
+            onClick={onContinueLocalDev}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-surface-container-high text-on-surface border border-outline-variant font-label text-[13px] font-semibold hover:border-primary hover:text-primary transition-colors duration-100 cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            Continue in Offline Local Mode
+          </button>
+        )}
 
         <PWAInstallButton />
       </div>

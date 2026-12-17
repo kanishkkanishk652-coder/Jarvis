@@ -1,9 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -23,6 +25,7 @@ const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({ prompt: 'select_account' });
 
 const TOKEN_STORAGE_KEY = 'jarvis_google_access_token';
 const TOKEN_EXPIRY_KEY = 'jarvis_google_access_exp';
@@ -126,7 +129,21 @@ export function initAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) {
+  const redirectCheckPromise = getRedirectResult(auth)
+    .then((result) => {
+      if (!result) return;
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        cachedAccessToken = credential.accessToken;
+        writeStoredAccessToken(cachedAccessToken);
+      }
+    })
+    .catch((err) => {
+      console.warn('Google redirect sign-in check failed:', err);
+    });
+
   return onAuthStateChanged(auth, async (user: User | null) => {
+    await redirectCheckPromise;
     if (user) {
       if (!cachedAccessToken) {
         cachedAccessToken = readStoredAccessToken();
@@ -151,7 +168,10 @@ export async function googleSignIn(): Promise<{
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Failed to get access token from Google Sign-In');
+      await auth.signOut().catch(() => {});
+      throw new Error(
+        'Google Sign-In did not return a Calendar/Gmail access token. Please try again and grant Workspace permissions.'
+      );
     }
     cachedAccessToken = credential.accessToken;
     writeStoredAccessToken(cachedAccessToken);
@@ -159,6 +179,11 @@ export async function googleSignIn(): Promise<{
   } finally {
     isSigningIn = false;
   }
+}
+
+export async function googleSignInRedirect(): Promise<void> {
+  if (isSigningIn) return;
+  await signInWithRedirect(auth, provider);
 }
 
 export function getAccessToken(): string | null {

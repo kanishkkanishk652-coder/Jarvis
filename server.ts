@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import http from 'http';
+import https from 'https';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -19,6 +20,10 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '15mb' }));
+app.use((_req, res, next) => {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  next();
+});
 
 type AiProviderId =
   | 'gemini'
@@ -1991,7 +1996,7 @@ function formatRelativeShort(epochMs: number): string {
   return new Date(epochMs).toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-function attachLiveWebSocket(server: http.Server) {
+function attachLiveWebSocket(server: http.Server | https.Server) {
   const wss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request, socket, head) => {
@@ -2199,26 +2204,44 @@ function attachLiveWebSocket(server: http.Server) {
 }
 
 async function startServer() {
+  let server: http.Server | https.Server;
+  let protocolLabel = 'http';
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const { getCertificate } = await import('@vitejs/plugin-basic-ssl');
+    const certPem = await getCertificate(
+      path.resolve(__dirname, 'node_modules/.vite/basic-ssl')
+    );
+    const httpsServer = https.createServer(
+      { key: certPem, cert: certPem },
+      app
+    );
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpsServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
+    server = httpsServer;
+    protocolLabel = 'https';
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
+    server = http.createServer(app);
   }
 
-  const server = http.createServer(app);
   attachLiveWebSocket(server);
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Jarvis Command Center listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Jarvis Command Center listening on ${protocolLabel}://localhost:${PORT} (0.0.0.0:${PORT})`
+    );
   });
 }
 

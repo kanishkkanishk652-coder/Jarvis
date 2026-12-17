@@ -7,6 +7,7 @@ interface LeftNavRailProps {
   onToggleFocusShield: () => void;
   userName: string;
   userEmail: string;
+  isLocalDev?: boolean;
   onSignOut: () => void;
 }
 
@@ -30,6 +31,7 @@ export function LeftNavRail({
   onToggleFocusShield,
   userName,
   userEmail,
+  isLocalDev = false,
   onSignOut,
 }: LeftNavRailProps) {
   const initials = userName
@@ -76,8 +78,12 @@ export function LeftNavRail({
             <span className="font-title text-[16px] leading-[22px] font-semibold text-on-surface tracking-tight truncate">
               J.A.R.V.I.S.
             </span>
-            <span className="font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium text-secondary">
-              Cloud Synced
+            <span
+              className={`font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium ${
+                isLocalDev ? 'text-tertiary' : 'text-secondary'
+              }`}
+            >
+              {isLocalDev ? 'Offline Local Mode' : 'Cloud Synced'}
             </span>
           </div>
         </div>
