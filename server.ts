@@ -2971,10 +2971,38 @@ async function startServer() {
     } else {
       server = http.createServer(app);
     }
+    const disableHmr =
+      process.env.DISABLE_HMR === 'true' || Boolean(process.env.K_SERVICE);
     const vite = await createViteServer({
+      plugins: disableHmr
+        ? [
+            {
+              name: 'disable-vite-client-ws',
+              apply: 'serve',
+              enforce: 'post',
+              transform(code: string, id: string) {
+                const normalizedId = id.replace(/\\/g, '/').split('?')[0];
+                if (!normalizedId.endsWith('/vite/dist/client/client.mjs')) {
+                  return null;
+                }
+                const patched = code
+                  .replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR WebSocket disabled */'
+                  )
+                  .replace('console.debug("[vite] connecting...");', '')
+                  .replace('await wsTransport.disconnect();', 'return;')
+                  .replace('wsTransport.send(data);', 'return;');
+                return patched !== code ? { code: patched, map: null } : null;
+              },
+            },
+          ]
+        : [],
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server },
+        hmr: !disableHmr,
+        ws: disableHmr ? false : { server },
+        ...(disableHmr ? { watch: null } : {}),
       },
       appType: 'spa',
     });
