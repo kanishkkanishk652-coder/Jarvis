@@ -1,5 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  COMMON_TIMEZONES,
+  detectBrowserTimezone,
+  sanitizeLocationPrefs,
+} from '../lib/location';
 import { usePWAInstall } from '../lib/usePWAInstall';
+import type { LocationPrefs } from '../types/jarvis';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SystemSetupModalProps {
@@ -8,6 +14,10 @@ interface SystemSetupModalProps {
   aiConfigured: boolean;
   aiProvider: string | null;
   liveVoiceSupported: boolean;
+  webSearchReady?: boolean;
+  isOnline?: boolean;
+  locationPrefs?: LocationPrefs;
+  onUpdateLocationPrefs?: (next: LocationPrefs) => void;
   workspaceConnected: boolean;
   onReconnectWorkspace: () => void;
   onOpenDesktopHandsSetup?: () => void;
@@ -28,14 +38,49 @@ export function SystemSetupModal({
   aiConfigured,
   aiProvider,
   liveVoiceSupported,
+  webSearchReady = true,
+  isOnline = true,
+  locationPrefs,
+  onUpdateLocationPrefs,
   workspaceConnected,
   onReconnectWorkspace,
   onOpenDesktopHandsSetup,
 }: SystemSetupModalProps) {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const [cityDraft, setCityDraft] = useState(locationPrefs?.defaultCity ?? '');
+  const [tzDraft, setTzDraft] = useState(
+    locationPrefs?.defaultTimezone || detectBrowserTimezone()
+  );
+  const [locationSaved, setLocationSaved] = useState(false);
   const { isInstalled } = usePWAInstall();
 
+  useEffect(() => {
+    if (!open) return;
+    setCityDraft(locationPrefs?.defaultCity ?? '');
+    setTzDraft(locationPrefs?.defaultTimezone || detectBrowserTimezone());
+    setLocationSaved(false);
+  }, [open, locationPrefs?.defaultCity, locationPrefs?.defaultTimezone]);
+
   if (!open) return null;
+
+  const browserTz = detectBrowserTimezone();
+  const timezoneOptions = COMMON_TIMEZONES.some((t) => t.value === tzDraft)
+    ? COMMON_TIMEZONES
+    : [{ value: tzDraft, label: tzDraft }, ...COMMON_TIMEZONES];
+
+  const handleSaveLocation = (e: FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateLocationPrefs) return;
+    const clean = sanitizeLocationPrefs({
+      defaultCity: cityDraft,
+      defaultTimezone: tzDraft,
+    });
+    setCityDraft(clean.defaultCity);
+    setTzDraft(clean.defaultTimezone);
+    onUpdateLocationPrefs(clean);
+    setLocationSaved(true);
+    window.setTimeout(() => setLocationSaved(false), 2000);
+  };
 
   const providerLabel = aiProvider
     ? PROVIDER_LABELS[aiProvider] || aiProvider
@@ -151,6 +196,131 @@ export function SystemSetupModal({
             </div>
           </div>
         </div>
+
+        {/* Live Web Search Status */}
+        <div
+          className={`rounded-xl border p-3.5 flex items-start justify-between gap-3 ${
+            webSearchReady
+              ? 'bg-surface-container-low border-outline-variant'
+              : 'bg-tertiary/10 border-tertiary/40'
+          }`}
+        >
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="font-mono text-[11px] text-on-surface-variant uppercase tracking-wider">
+              Live Web Search
+            </span>
+            <span className="font-title text-[14px] font-semibold text-on-surface">
+              {webSearchReady
+                ? 'Google Search Grounding'
+                : 'Live Web Search: Offline / Needs API Key'}
+            </span>
+            <p className="font-body text-[11px] text-on-surface-variant mt-0.5">
+              {webSearchReady
+                ? 'Enabled for chat and Live Voice to check weather, cricket/sports scores, news, and prices with source citations.'
+                : isOnline
+                  ? 'Set GEMINI_API_KEY in your server .env file or deployment environment secrets. Local notes, tasks, memories, and workflows still work.'
+                  : 'Your device is offline. Reconnect to run live web lookups; local notes, tasks, memories, and workflows still work.'}
+            </p>
+          </div>
+          <span
+            className={`font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+              webSearchReady ? 'text-secondary' : 'text-tertiary'
+            }`}
+          >
+            {webSearchReady ? 'Active' : isOnline ? 'Needs Key' : 'Offline'}
+          </span>
+        </div>
+
+        {/* Default Location & Timezone */}
+        {onUpdateLocationPrefs && (
+          <form
+            onSubmit={handleSaveLocation}
+            className="rounded-xl bg-surface-container-low border border-outline-variant p-4 flex flex-col gap-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-title text-[14px] font-semibold text-on-surface">
+                  Default Location &amp; Timezone
+                </h3>
+                <p className="font-body text-[11px] text-on-surface-variant mt-0.5">
+                  Optional context for weather and local queries when you don&apos;t name a city. Naming another city always overrides it.
+                </p>
+              </div>
+              {locationSaved && (
+                <span className="font-mono text-[11px] font-semibold text-secondary whitespace-nowrap shrink-0">
+                  Saved
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1">
+                <span className="font-mono text-[11px] text-on-surface-variant">
+                  City / Region
+                </span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={cityDraft}
+                  onChange={(e) => setCityDraft(e.target.value)}
+                  placeholder="e.g. Bareilly, India"
+                  className="rounded-lg bg-surface-container border border-outline-variant px-3 py-2 font-body text-[13px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-mono text-[11px] text-on-surface-variant">
+                  Timezone
+                </span>
+                <select
+                  value={tzDraft}
+                  onChange={(e) => setTzDraft(e.target.value)}
+                  className="rounded-lg bg-surface-container border border-outline-variant px-3 py-2 font-body text-[13px] text-on-surface focus:border-primary focus:outline-none"
+                >
+                  {timezoneOptions.map((tz) => (
+                    <option key={tz.value} value={tz.value}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setTzDraft(browserTz)}
+                className="font-mono text-[11px] text-on-surface-variant hover:text-primary cursor-pointer"
+              >
+                Use device timezone ({browserTz})
+              </button>
+              <div className="flex items-center gap-2">
+                {cityDraft && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCityDraft('');
+                      onUpdateLocationPrefs(
+                        sanitizeLocationPrefs({ defaultCity: '', defaultTimezone: tzDraft })
+                      );
+                      setLocationSaved(true);
+                      window.setTimeout(() => setLocationSaved(false), 2000);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-outline-variant font-label text-[12px] font-semibold text-on-surface-variant hover:text-on-surface cursor-pointer"
+                  >
+                    Clear city
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 rounded-lg bg-primary text-on-primary font-label text-[12px] font-semibold hover:bg-primary-container transition-colors cursor-pointer"
+                >
+                  Save location
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
 
         {/* Desktop App Install */}
         <div className="rounded-xl bg-surface-container-low border border-outline-variant p-4 flex flex-wrap items-center justify-between gap-3">

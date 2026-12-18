@@ -70,6 +70,17 @@ export interface TaskItem {
   tag: string;
 }
 
+export interface SearchCitation {
+  title: string;
+  url: string;
+  domain?: string;
+}
+
+export interface LocationPrefs {
+  defaultCity: string;
+  defaultTimezone: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -79,6 +90,9 @@ export interface ChatMessage {
   ctaLabel?: string;
   ctaAction?: 'open-review-brief';
   actionsApplied?: string[];
+  sources?: SearchCitation[];
+  groundedAt?: string;
+  webSearched?: boolean;
 }
 
 export interface VoiceGestureConfig {

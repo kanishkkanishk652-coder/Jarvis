@@ -6,9 +6,10 @@
 3. Document IDs (`userId`, `taskId`, `messageId`, `itemId`, `siteId`, `memoryId`, `workflowId`) must match `^[a-zA-Z0-9_-]+$` and be at most 128 characters.
 4. `createdAt` and `ownerId`/`uid` are immutable after creation; `createdAt` and `updatedAt` must equal `request.time`.
 5. No arbitrary or shadow keys are permitted on create or update (`keys().hasOnly(...)` + `affectedKeys().hasOnly(...)`).
-6. Optional `UserSettings` personalization fields are strictly validated: `persona` (`jarvis` | `ultron` | `friday` | `kanishk`), `language` (allowlisted BCP-47/hinglish enum, 2–16 chars), `humorStyle` (`classic` | `witty` | `sarcastic` | `playful`), `customVoiceStyle` (string <= 240 chars), `customGreeting` (string <= 160 chars), and `memoryLearningPaused` (boolean).
+6. Optional `UserSettings` personalization fields are strictly validated: `persona` (`jarvis` | `ultron` | `friday` | `kanishk`), `language` (allowlisted BCP-47/hinglish enum, 2–16 chars), `humorStyle` (`classic` | `witty` | `sarcastic` | `playful`), `customVoiceStyle` (string <= 240 chars), `customGreeting` (string <= 160 chars), `memoryLearningPaused` (boolean), `defaultCity` (string <= 80 chars), and `defaultTimezone` (string <= 64 chars).
 7. `UserMemory` documents strictly allow `ownerId`, `category` (`name` | `preference` | `routine` | `project` | `tone` | `correction` | `general`), `content` (1–320 chars), `pinned` (boolean), `source` (`auto` | `manual` | `task`), `createdAt`, and `updatedAt`. Secrets, passwords, OTPs, card numbers, and API tokens are scrubbed before saving and never stored.
 8. `SavedWorkflow` documents strictly allow `ownerId`, `name` (1–100 chars), `description` (0–600 chars), `steps` (list of 1–40 native step maps with allowlisted fields and bounded lengths; no raw base64 images stored in Firestore), `checkpointCount` (0–10), `runCount` (0–1000000), `createdAt`, and `updatedAt`.
+9. Optional `ConversationMessage` grounding fields are strictly validated: `groundedAt` (string 1–48 chars) and `sources` (list of 0–6 native maps; every element strictly checked for `hasAll(['title', 'url'])`, `hasOnly(['title', 'url', 'domain'])`, `title` 1–120 chars, `url` 8–2048 chars matching `^https?://[^\s]+$` to block `javascript:`/`data:` URIs, optional `domain` <= 80 chars).
 
 ## 2. Adversarial Test Vectors
 1. Unauthenticated read/write to `/users/{uid}/tasks/{taskId}` -> DENIED.
@@ -30,3 +31,6 @@
 17. Memory with invalid `category` (e.g., `'password'`), invalid `source`, empty `content`, or `content` > 320 chars -> DENIED.
 18. Workflow with empty `steps` (`[]`), oversized `steps` (> 40 items), non-map step element, unknown step action, or injected `imageBase64` key inside a step -> DENIED.
 19. Workflow with negative `runCount`, `runCount` > 1000000, `checkpointCount` > 10, `name` > 100 chars, or `description` > 600 chars -> DENIED.
+20. Oversized `defaultCity` (> 80 chars) or `defaultTimezone` (> 64 chars) or non-string location fields on `/users/{uid}` -> DENIED.
+21. Message with > 6 `sources`, oversized `groundedAt` (> 48 chars), or a source URL using `javascript:`, `data:`, `file:`, whitespace, or > 2048 chars (at any index 0..5) -> DENIED.
+22. Message source map containing shadow keys (e.g., `html` or `snippet`) or missing `title`/`url` -> DENIED.

@@ -55,6 +55,8 @@ service cloud.firestore {
           'customVoiceStyle',
           'customGreeting',
           'memoryLearningPaused',
+          'defaultCity',
+          'defaultTimezone',
           'updatedAt'
         ])
         && data.uid is string
@@ -95,6 +97,14 @@ service cloud.firestore {
           && data.customGreeting.size() <= 160
         ))
         && (!('memoryLearningPaused' in data) || data.memoryLearningPaused is bool)
+        && (!('defaultCity' in data) || (
+          data.defaultCity is string
+          && data.defaultCity.size() <= 80
+        ))
+        && (!('defaultTimezone' in data) || (
+          data.defaultTimezone is string
+          && data.defaultTimezone.size() <= 64
+        ))
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -117,9 +127,33 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidSearchSource(src) {
+      return src is map
+        && src.keys().hasAll(['title', 'url'])
+        && src.keys().hasOnly(['title', 'url', 'domain'])
+        && src.title is string
+        && src.title.size() >= 1
+        && src.title.size() <= 120
+        && src.url is string
+        && src.url.size() >= 8
+        && src.url.size() <= 2048
+        && src.url.matches('^https?://[^\\s]+$')
+        && (!('domain' in src) || (src.domain is string && src.domain.size() <= 80));
+    }
+
     function isValidMessage(data) {
       return data.keys().hasAll(['ownerId', 'role', 'text', 'source', 'timestampLabel', 'createdAt'])
-        && data.keys().hasOnly(['ownerId', 'role', 'text', 'source', 'timestampLabel', 'actionsApplied', 'createdAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'role',
+          'text',
+          'source',
+          'timestampLabel',
+          'actionsApplied',
+          'groundedAt',
+          'sources',
+          'createdAt'
+        ])
         && data.ownerId is string
         && data.ownerId == request.auth.uid
         && data.role is string
@@ -136,6 +170,21 @@ service cloud.firestore {
           data.actionsApplied is list
           && data.actionsApplied.size() <= 10
           && (data.actionsApplied.size() == 0 || data.actionsApplied[0] is string)
+        ))
+        && (!('groundedAt' in data) || (
+          data.groundedAt is string
+          && data.groundedAt.size() >= 1
+          && data.groundedAt.size() <= 48
+        ))
+        && (!('sources' in data) || (
+          data.sources is list
+          && data.sources.size() <= 6
+          && (data.sources.size() < 1 || isValidSearchSource(data.sources[0]))
+          && (data.sources.size() < 2 || isValidSearchSource(data.sources[1]))
+          && (data.sources.size() < 3 || isValidSearchSource(data.sources[2]))
+          && (data.sources.size() < 4 || isValidSearchSource(data.sources[3]))
+          && (data.sources.size() < 5 || isValidSearchSource(data.sources[4]))
+          && (data.sources.size() < 6 || isValidSearchSource(data.sources[5]))
         ))
         && data.createdAt is timestamp
         && data.createdAt == request.time;
@@ -374,6 +423,8 @@ service cloud.firestore {
           'customVoiceStyle',
           'customGreeting',
           'memoryLearningPaused',
+          'defaultCity',
+          'defaultTimezone',
           'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isOwner(userId);

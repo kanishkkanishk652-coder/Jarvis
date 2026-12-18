@@ -21,9 +21,14 @@ export function OfflineIndicator() {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-surface-container-high border border-tertiary/50 px-3 py-1.5 text-[12px] font-medium text-tertiary shadow-lg">
-      <span className="h-2 w-2 rounded-full bg-tertiary animate-pulse" aria-hidden="true" />
-      <span>Offline Mode — Cached interface active</span>
+    <div
+      role="status"
+      className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-surface-container-high border border-tertiary/50 px-3 py-1.5 text-[12px] font-medium text-tertiary shadow-lg"
+    >
+      <span className="material-symbols-outlined text-[15px] shrink-0" aria-hidden="true">
+        cloud_off
+      </span>
+      <span>Live Web Search: Offline / Needs API Key · Local workspace active</span>
     </div>
   );
 }

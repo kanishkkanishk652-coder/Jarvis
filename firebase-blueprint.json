@@ -68,6 +68,16 @@
           "maxLength": 160
         },
         "memoryLearningPaused": { "type": "boolean" },
+        "defaultCity": {
+          "type": "string",
+          "description": "Optional default city/region for local weather and search queries (overridable per prompt).",
+          "maxLength": 80
+        },
+        "defaultTimezone": {
+          "type": "string",
+          "description": "Optional IANA timezone identifier (e.g. Asia/Kolkata) for local time and search context.",
+          "maxLength": 64
+        },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -147,6 +157,15 @@
         },
         "actionsApplied": {
           "type": "array"
+        },
+        "groundedAt": {
+          "type": "string",
+          "description": "Short formatted timestamp noting when live Google Search grounding was checked.",
+          "maxLength": 48
+        },
+        "sources": {
+          "type": "array",
+          "description": "Up to 6 validated http/https citation objects (title, url up to 2048 chars, optional domain) from Google Search grounding."
         },
         "createdAt": { "type": "string", "format": "date-time" }
       },

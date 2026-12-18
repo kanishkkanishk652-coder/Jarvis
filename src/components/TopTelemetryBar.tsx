@@ -8,6 +8,7 @@ interface TopTelemetryBarProps {
   isBusy: boolean;
   aiConfigured: boolean;
   aiProvider: string | null;
+  webSearchReady?: boolean;
   onOpenSetupModal: () => void;
   onRunMorningRoutine: () => void;
   notifications: NotificationItem[];
@@ -30,6 +31,7 @@ export function TopTelemetryBar({
   isBusy,
   aiConfigured,
   aiProvider,
+  webSearchReady = true,
   onOpenSetupModal,
   onRunMorningRoutine,
   notifications,
@@ -98,6 +100,18 @@ export function TopTelemetryBar({
             </span>
             <span>{aiConfigured ? `AI: ${providerLabel}` : 'AI Setup'}</span>
           </button>
+          {!webSearchReady && (
+            <button
+              type="button"
+              onClick={onOpenSetupModal}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-tertiary/15 text-tertiary border border-tertiary/40 font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium hover:bg-tertiary/20 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                cloud_off
+              </span>
+              <span>Live Web Search: Offline / Needs API Key</span>
+            </button>
+          )}
         </div>
       </div>
 

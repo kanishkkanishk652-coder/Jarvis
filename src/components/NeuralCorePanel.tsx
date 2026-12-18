@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { getShortTimezoneLabel, sanitizeSearchCitations } from '../lib/location';
 import type { LiveVoiceStatus } from '../lib/useJarvisLive';
-import type { ChatMessage } from '../types/jarvis';
+import type { ChatMessage, LocationPrefs } from '../types/jarvis';
 import { NeuralSphereCanvas } from './NeuralSphereCanvas';
 
 interface NeuralCorePanelProps {
@@ -34,6 +35,11 @@ interface NeuralCorePanelProps {
   focusTimerRunning: boolean;
   onToggleFocusTimer: () => void;
   onResetFocusTimer: () => void;
+  webSearchReady?: boolean;
+  webSearchChecked?: boolean;
+  isOnline?: boolean;
+  locationPrefs?: LocationPrefs;
+  onOpenSetupModal?: () => void;
 }
 
 interface SpeechRecognitionInstance {
@@ -78,6 +84,11 @@ export function NeuralCorePanel({
   focusTimerRunning,
   onToggleFocusTimer,
   onResetFocusTimer,
+  webSearchReady = true,
+  webSearchChecked = false,
+  isOnline = true,
+  locationPrefs,
+  onOpenSetupModal,
 }: NeuralCorePanelProps) {
   const [inputValue, setInputValue] = useState('');
   const [dictating, setDictating] = useState(false);
@@ -385,6 +396,72 @@ export function NeuralCorePanel({
         </div>
       )}
 
+      {!webSearchReady && (
+        <div
+          role="status"
+          className="w-full rounded-lg bg-tertiary/10 border border-tertiary/40 px-3.5 py-2.5 flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <span
+              className="material-symbols-outlined text-[17px] text-tertiary shrink-0 mt-0.5"
+              aria-hidden="true"
+            >
+              {isOnline ? 'key_off' : 'cloud_off'}
+            </span>
+            <div className="min-w-0">
+              <div className="font-mono text-[11px] leading-[16px] font-semibold text-tertiary">
+                Live Web Search: Offline / Needs API Key
+              </div>
+              <p className="font-body text-[12px] leading-[17px] text-on-surface-variant mt-0.5">
+                {isOnline
+                  ? 'Add a Gemini API key in server setup to enable live weather, scores, and news. Local tasks, notes, memories, and workflows still work.'
+                  : 'Reconnect to run live web lookups. Local tasks, notes, memories, and workflows still work.'}
+              </p>
+            </div>
+          </div>
+          {onOpenSetupModal && (
+            <button
+              type="button"
+              onClick={onOpenSetupModal}
+              className="font-label text-[11px] font-semibold text-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer mt-0.5"
+            >
+              Setup
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Location Default & Live Grounding Line */}
+      <div className="w-full flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] font-mono text-on-surface-variant">
+        {onOpenSetupModal ? (
+          <button
+            type="button"
+            onClick={onOpenSetupModal}
+            className="inline-flex items-center gap-1 hover:text-primary transition-colors cursor-pointer min-w-0"
+            title="Configure default city and timezone for weather and local queries"
+          >
+            <span className="material-symbols-outlined text-[14px] shrink-0" aria-hidden="true">
+              location_on
+            </span>
+            <span className="truncate">
+              {locationPrefs?.defaultCity
+                ? `${locationPrefs.defaultCity} · ${getShortTimezoneLabel(locationPrefs.defaultTimezone)}`
+                : `Set default city · ${getShortTimezoneLabel(locationPrefs?.defaultTimezone || 'UTC')}`}
+            </span>
+          </button>
+        ) : (
+          <span />
+        )}
+        {webSearchReady && webSearchChecked && (
+          <span className="inline-flex items-center gap-1 text-secondary whitespace-nowrap shrink-0">
+            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+              language
+            </span>
+            <span>Google Search grounded</span>
+          </span>
+        )}
+      </div>
+
       {/* Live Voice Transcript & AI Chat Box */}
       <div
         id="command-stream"
@@ -454,6 +531,38 @@ export function NeuralCorePanel({
                       {msg.actionsApplied.join(' · ')}
                     </div>
                   )}
+                  {(() => {
+                    const safeSources = sanitizeSearchCitations(msg.sources);
+                    if (safeSources.length === 0 && !msg.groundedAt) return null;
+                    return (
+                      <div className="border-t border-outline-variant/60 pt-2 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] leading-[16px] text-on-surface-variant tabular-nums">
+                        {msg.groundedAt && <span>Checked {msg.groundedAt}</span>}
+                        {msg.groundedAt && safeSources.length > 0 && (
+                          <span aria-hidden="true">·</span>
+                        )}
+                        {safeSources.length > 0 && (
+                          <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span>Sources:</span>
+                            {safeSources.map((src, idx) => (
+                              <span key={src.url} className="inline-flex items-center">
+                                <a
+                                  href={src.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-primary hover:underline break-words"
+                                >
+                                  {src.title}
+                                </a>
+                                {idx < safeSources.length - 1 && (
+                                  <span className="text-on-surface-variant">,</span>
+                                )}
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {msg.ctaLabel && msg.ctaAction === 'open-review-brief' && (
                     <div className="pt-1 flex items-center gap-2">
                       <button

@@ -19,6 +19,8 @@ export interface AppUser {
 export interface LocalDevWorkspaceState {
   focusShield: boolean;
   memoryLearningPaused: boolean;
+  defaultCity?: string;
+  defaultTimezone?: string;
   voiceConfig: VoiceGestureConfig;
   tasks: TaskItem[];
   messages: ChatMessage[];
@@ -71,6 +73,9 @@ export function loadLocalDevWorkspace(): LocalDevWorkspaceState {
         typeof parsed.memoryLearningPaused === 'boolean'
           ? parsed.memoryLearningPaused
           : false,
+      defaultCity: typeof parsed.defaultCity === 'string' ? parsed.defaultCity.slice(0, 80) : '',
+      defaultTimezone:
+        typeof parsed.defaultTimezone === 'string' ? parsed.defaultTimezone.slice(0, 64) : '',
       voiceConfig: parsed.voiceConfig
         ? {
             ...INITIAL_VOICE_CONFIG,

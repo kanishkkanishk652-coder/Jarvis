@@ -57,6 +57,13 @@ import {
   saveLocalDevWorkspace,
 } from './lib/localDev';
 import {
+  detectBrowserTimezone,
+  readCachedLocationPrefs,
+  sanitizeLocationPrefs,
+  sanitizeSearchCitations,
+  writeCachedLocationPrefs,
+} from './lib/location';
+import {
   cleanWorkflowStepForStorage,
   containsPromptInjection,
   containsSensitiveSecret,
@@ -89,12 +96,14 @@ import type {
   IncomingWorkflowRun,
   JarvisAction,
   JarvisLanguageCode,
+  LocationPrefs,
   MemoryCategory,
   MemorySource,
   NavSection,
   NotificationItem,
   SavedWorkflow,
   ScheduleItem,
+  SearchCitation,
   TaskFilter,
   TaskItem,
   UserMemory,
@@ -245,11 +254,25 @@ export default function App() {
     aiConfigured: boolean;
     provider: string | null;
     liveVoiceSupported: boolean;
+    webSearchConfigured: boolean;
+    webSearchProvider: string | null;
+    checked: boolean;
   }>({
     aiConfigured: true,
     provider: null,
     liveVoiceSupported: true,
+    webSearchConfigured: true,
+    webSearchProvider: null,
+    checked: false,
   });
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [healthUnreachable, setHealthUnreachable] = useState(false);
+  const [locationPrefs, setLocationPrefs] = useState<LocationPrefs>(() => ({
+    defaultCity: '',
+    defaultTimezone: detectBrowserTimezone(),
+  }));
   const [setupModalOpen, setSetupModalOpen] = useState(false);
   const [focusTimerSeconds, setFocusTimerSeconds] = useState<number | null>(null);
   const [focusTimerRunning, setFocusTimerRunning] = useState(false);
@@ -290,6 +313,13 @@ export default function App() {
   memoriesRef.current = memories;
   const memoryLearningPausedRef = useRef(memoryLearningPaused);
   memoryLearningPausedRef.current = memoryLearningPaused;
+  const locationPrefsRef = useRef(locationPrefs);
+  locationPrefsRef.current = locationPrefs;
+  const pendingLiveSourcesRef = useRef<{
+    sources: SearchCitation[];
+    groundedAt?: string;
+    at: number;
+  } | null>(null);
   const workflowsRef = useRef(workflows);
   workflowsRef.current = workflows;
   const lastMemoryExtractAtRef = useRef(0);
@@ -325,14 +355,20 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Measure real server ping & active AI engine status on mount
+  // Measure real server ping, connectivity & active AI/search status on mount and reconnect
   useEffect(() => {
     let active = true;
     const measurePing = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (active) setIsOnline(false);
+        return;
+      }
       const start = performance.now();
       try {
-        const res = await fetch('/api/health');
+        const res = await fetch('/api/health', { cache: 'no-store' });
         if (res.ok && active) {
+          setHealthUnreachable(false);
+          setIsOnline(true);
           setLatencyMs(Math.max(1, Math.round(performance.now() - start)));
           const data = await res.json().catch(() => null);
           if (data && active) {
@@ -340,16 +376,35 @@ export default function App() {
               aiConfigured: Boolean(data.aiConfigured),
               provider: typeof data.provider === 'string' ? data.provider : null,
               liveVoiceSupported: Boolean(data.liveVoiceSupported),
+              webSearchConfigured: Boolean(data.webSearchConfigured),
+              webSearchProvider:
+                typeof data.webSearchProvider === 'string' ? data.webSearchProvider : null,
+              checked: true,
             });
           }
+        } else if (active) {
+          setHealthUnreachable(true);
         }
       } catch {
-        // ignore
+        if (active) {
+          setHealthUnreachable(true);
+        }
       }
     };
+    const handleOnline = () => {
+      setIsOnline(true);
+      void measurePing();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     void measurePing();
     return () => {
       active = false;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
@@ -494,9 +549,11 @@ export default function App() {
     const cachedMemories = readCachedMemories(uid);
     const cachedWorkflows = readCachedWorkflows(uid);
     const cachedPaused = readCachedMemoryPaused(uid);
+    const cachedLocation = readCachedLocationPrefs(uid);
     if (cachedMemories.length > 0) setMemories(cachedMemories);
     if (cachedWorkflows.length > 0) setWorkflows(cachedWorkflows);
     setMemoryLearningPaused(cachedPaused);
+    setLocationPrefs(cachedLocation);
 
     const settingsRef = doc(db, 'users', uid);
     const unsubSettings = onSnapshot(
@@ -509,6 +566,18 @@ export default function App() {
           if (typeof d.memoryLearningPaused === 'boolean') {
             setMemoryLearningPaused(d.memoryLearningPaused);
             writeCachedMemoryPaused(uid, d.memoryLearningPaused);
+          }
+          if (typeof d.defaultCity === 'string' || typeof d.defaultTimezone === 'string') {
+            const nextLoc = sanitizeLocationPrefs({
+              defaultCity: typeof d.defaultCity === 'string' ? d.defaultCity : locationPrefsRef.current.defaultCity,
+              defaultTimezone:
+                typeof d.defaultTimezone === 'string'
+                  ? d.defaultTimezone
+                  : locationPrefsRef.current.defaultTimezone,
+            });
+            setLocationPrefs(nextLoc);
+            locationPrefsRef.current = nextLoc;
+            writeCachedLocationPrefs(uid, nextLoc);
           }
           setVoiceConfig((prev) => ({
             ...prev,
@@ -616,6 +685,16 @@ export default function App() {
             timestamp: String(data.timestampLabel ?? '00:00'),
             actionsApplied: Array.isArray(data.actionsApplied)
               ? data.actionsApplied.map(String)
+              : undefined,
+            groundedAt:
+              typeof data.groundedAt === 'string' && data.groundedAt.trim()
+                ? data.groundedAt.slice(0, 48)
+                : undefined,
+            sources: Array.isArray(data.sources)
+              ? (() => {
+                  const clean = sanitizeSearchCitations(data.sources);
+                  return clean.length > 0 ? clean : undefined;
+                })()
               : undefined,
           };
         });
@@ -766,6 +845,8 @@ export default function App() {
     saveLocalDevWorkspace({
       focusShield,
       memoryLearningPaused,
+      defaultCity: locationPrefs.defaultCity,
+      defaultTimezone: locationPrefs.defaultTimezone,
       voiceConfig,
       tasks,
       messages,
@@ -779,6 +860,7 @@ export default function App() {
     isLocalDevUser,
     focusShield,
     memoryLearningPaused,
+    locationPrefs,
     voiceConfig,
     tasks,
     messages,
@@ -819,7 +901,8 @@ export default function App() {
     async (
       nextFocusShield: boolean,
       nextVoiceConfig: VoiceGestureConfig,
-      nextMemoryPaused = memoryLearningPausedRef.current
+      nextMemoryPaused = memoryLearningPausedRef.current,
+      nextLocationPrefs = locationPrefsRef.current
     ) => {
       if (sliderSaveTimeoutRef.current) {
         clearTimeout(sliderSaveTimeoutRef.current);
@@ -838,6 +921,7 @@ export default function App() {
       const safeHumorStyle = ALLOWED_HUMOR_STYLES.has(nextVoiceConfig.humorStyle)
         ? nextVoiceConfig.humorStyle
         : INITIAL_VOICE_CONFIG.humorStyle;
+      const safeLocation = sanitizeLocationPrefs(nextLocationPrefs);
       const payload = {
         focusShield: nextFocusShield,
         spokenReplies: nextVoiceConfig.spokenReplies,
@@ -853,6 +937,8 @@ export default function App() {
         customVoiceStyle: (nextVoiceConfig.customVoiceStyle || '').slice(0, 240),
         customGreeting: (nextVoiceConfig.customGreeting || '').slice(0, 160),
         memoryLearningPaused: Boolean(nextMemoryPaused),
+        defaultCity: safeLocation.defaultCity,
+        defaultTimezone: safeLocation.defaultTimezone,
         updatedAt: serverTimestamp(),
       };
       try {
@@ -870,6 +956,27 @@ export default function App() {
       }
     },
     []
+  );
+
+  const handleUpdateLocationPrefs = useCallback(
+    (next: LocationPrefs) => {
+      const clean = sanitizeLocationPrefs(next);
+      setLocationPrefs(clean);
+      locationPrefsRef.current = clean;
+      const currentUid = userRef.current?.uid;
+      if (currentUid) {
+        writeCachedLocationPrefs(currentUid, clean);
+      }
+      if (!userRef.current?.isLocalDev) {
+        void persistSettings(
+          focusShieldRef.current,
+          voiceConfigRef.current,
+          memoryLearningPausedRef.current,
+          clean
+        );
+      }
+    },
+    [persistSettings]
   );
 
   const handleToggleFocusShield = () => {
@@ -1037,6 +1144,11 @@ export default function App() {
       const currentUid = currentUser?.uid;
       if (!currentUid) return;
       const id = makeDocId('msg');
+      const cleanSources = sanitizeSearchCitations(msg.sources);
+      const cleanGroundedAt =
+        typeof msg.groundedAt === 'string' && msg.groundedAt.trim()
+          ? msg.groundedAt.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 48)
+          : undefined;
       if (currentUser?.isLocalDev) {
         const localMsg: ChatMessage = {
           id,
@@ -1048,6 +1160,9 @@ export default function App() {
             msg.actionsApplied && msg.actionsApplied.length > 0
               ? msg.actionsApplied.slice(0, 10)
               : undefined,
+          sources: cleanSources.length > 0 ? cleanSources : undefined,
+          groundedAt: cleanGroundedAt,
+          webSearched: msg.webSearched || cleanSources.length > 0 ? true : undefined,
         };
         setMessages((prev) => [...prev.slice(-39), localMsg]);
         return;
@@ -1062,6 +1177,12 @@ export default function App() {
       };
       if (msg.actionsApplied && msg.actionsApplied.length > 0) {
         payload.actionsApplied = msg.actionsApplied.slice(0, 10);
+      }
+      if (cleanSources.length > 0) {
+        payload.sources = cleanSources;
+      }
+      if (cleanGroundedAt) {
+        payload.groundedAt = cleanGroundedAt;
       }
       try {
         await setDoc(doc(db, 'users', currentUid, 'messages', id), payload);
@@ -2311,6 +2432,10 @@ export default function App() {
       userName: userRef.current?.displayName || 'User',
       focusShield: focusShieldRef.current,
       captureMode: voiceConfigRef.current.captureMode,
+      location: {
+        city: locationPrefsRef.current.defaultCity,
+        timezone: locationPrefsRef.current.defaultTimezone,
+      },
       activeWebsite: activeSite
         ? { id: activeSite.id, title: activeSite.title }
         : null,
@@ -2416,12 +2541,33 @@ export default function App() {
         ...prev.slice(0, 6),
       ]);
     },
+    onSearchSources: ({ sources, groundedAt }) => {
+      const clean = sanitizeSearchCitations(sources);
+      if (clean.length > 0 || groundedAt) {
+        pendingLiveSourcesRef.current = {
+          sources: clean,
+          groundedAt,
+          at: Date.now(),
+        };
+      }
+    },
     onTurnTranscript: (role, text) => {
+      let attachedSources: SearchCitation[] | undefined;
+      let attachedGroundedAt: string | undefined;
+      if (role === 'assistant' && pendingLiveSourcesRef.current) {
+        if (Date.now() - pendingLiveSourcesRef.current.at < 45_000) {
+          attachedSources = pendingLiveSourcesRef.current.sources;
+          attachedGroundedAt = pendingLiveSourcesRef.current.groundedAt;
+        }
+        pendingLiveSourcesRef.current = null;
+      }
       void saveMessageToCloud({
         role,
         source: role === 'user' ? 'voice' : 'text',
         timestamp: formatNowTime(),
         text,
+        sources: attachedSources && attachedSources.length > 0 ? attachedSources : undefined,
+        groundedAt: attachedGroundedAt,
       });
       if (role === 'user') {
         maybeAutoExtractFromUserText(text);
@@ -2619,6 +2765,12 @@ export default function App() {
     setAuthNotice(null);
     setFocusShield(saved.focusShield);
     setMemoryLearningPaused(Boolean(saved.memoryLearningPaused));
+    const localLoc = sanitizeLocationPrefs({
+      defaultCity: saved.defaultCity,
+      defaultTimezone: saved.defaultTimezone,
+    });
+    setLocationPrefs(localLoc);
+    locationPrefsRef.current = localLoc;
     setVoiceConfig(saved.voiceConfig);
     setTasks(saved.tasks);
     setMessages(saved.messages);
@@ -2648,6 +2800,10 @@ export default function App() {
     setWebsites([]);
     setMemories([]);
     setWorkflows([]);
+    const resetLoc = { defaultCity: '', defaultTimezone: detectBrowserTimezone() };
+    setLocationPrefs(resetLoc);
+    locationPrefsRef.current = resetLoc;
+    pendingLiveSourcesRef.current = null;
     setMemoryDrawerOpen(false);
     setMemoryExtractStatus(null);
     setActiveWebsiteId(null);
@@ -2723,6 +2879,17 @@ export default function App() {
       text: trimmed,
     });
 
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsOnline(false);
+      await saveMessageToCloud({
+        role: 'assistant',
+        source: 'system',
+        timestamp: formatNowTime(),
+        text: 'Live Web Search: Offline / Needs API Key — your device is offline right now, so I cannot run live Google Search or AI replies. Your local tasks, notes, memories, and saved workflows still work.',
+      });
+      return;
+    }
+
     setThinking(true);
     setCpuPercent(42);
 
@@ -2734,6 +2901,7 @@ export default function App() {
           message: trimmed,
           history: messages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
           workspaceContext: getWorkspaceContext(),
+          locationPrefs: locationPrefsRef.current,
           voicePrefs: {
             persona: voiceConfigRef.current.persona,
             language: voiceConfigRef.current.language,
@@ -2743,7 +2911,14 @@ export default function App() {
         }),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
+      if (typeof data.webSearchConfigured === 'boolean') {
+        setAiHealth((prev) => ({
+          ...prev,
+          webSearchConfigured: data.webSearchConfigured,
+          checked: true,
+        }));
+      }
       if (!response.ok) {
         throw new Error(data.error || 'Jarvis Neural Core request failed.');
       }
@@ -2756,6 +2931,11 @@ export default function App() {
         ? data.actions
         : [];
       const appliedLabels = applyJarvisActions(actions);
+      const cleanSources = sanitizeSearchCitations(data.sources);
+      const cleanGroundedAt =
+        typeof data.groundedAt === 'string' && data.groundedAt.trim()
+          ? data.groundedAt.trim().slice(0, 48)
+          : undefined;
 
       const botMsg: ChatMessage = {
         id: makeDocId('msg'),
@@ -2763,6 +2943,9 @@ export default function App() {
         timestamp: formatNowTime(),
         text: data.reply,
         actionsApplied: appliedLabels.length > 0 ? appliedLabels : undefined,
+        sources: cleanSources.length > 0 ? cleanSources : undefined,
+        groundedAt: cleanGroundedAt,
+        webSearched: Boolean(data.webSearched) || cleanSources.length > 0,
       };
 
       await saveMessageToCloud(botMsg);
@@ -2994,6 +3177,7 @@ export default function App() {
           isBusy={thinking}
           aiConfigured={aiHealth.aiConfigured}
           aiProvider={aiHealth.provider}
+          webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
           onOpenSetupModal={() => setSetupModalOpen(true)}
           onRunMorningRoutine={handleRunMorningRoutine}
           notifications={notifications}
@@ -3166,6 +3350,11 @@ export default function App() {
                 setFocusTimerRunning(false);
                 setFocusTimerSeconds(null);
               }}
+              webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
+              webSearchChecked={aiHealth.checked}
+              isOnline={isOnline}
+              locationPrefs={locationPrefs}
+              onOpenSetupModal={() => setSetupModalOpen(true)}
             />
 
             <CreatorWorkHubCard
@@ -3308,6 +3497,10 @@ export default function App() {
         aiConfigured={aiHealth.aiConfigured}
         aiProvider={aiHealth.provider}
         liveVoiceSupported={aiHealth.liveVoiceSupported}
+        webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
+        isOnline={isOnline}
+        locationPrefs={locationPrefs}
+        onUpdateLocationPrefs={handleUpdateLocationPrefs}
         workspaceConnected={Boolean(accessToken)}
         onReconnectWorkspace={() => {
           setSetupModalOpen(false);

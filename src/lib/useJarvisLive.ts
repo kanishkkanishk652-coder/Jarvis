@@ -10,6 +10,7 @@ import type {
   JarvisAction,
   JarvisLanguageCode,
   MistakeSeverity,
+  SearchCitation,
   TtsVoiceName,
 } from '../types/jarvis';
 
@@ -80,6 +81,7 @@ interface UseJarvisLiveOptions {
   getWorkspaceContext: () => Record<string, unknown>;
   onAction: (action: JarvisAction) => void;
   onMistake: (mistake: LiveMistakePayload) => void;
+  onSearchSources?: (payload: { sources: SearchCitation[]; groundedAt?: string }) => void;
   onTurnTranscript: (role: 'user' | 'assistant', text: string) => void;
   onError: (message: string) => void;
 }
@@ -141,6 +143,7 @@ export function useJarvisLive({
   getWorkspaceContext,
   onAction,
   onMistake,
+  onSearchSources,
   onTurnTranscript,
   onError,
 }: UseJarvisLiveOptions) {
@@ -210,6 +213,8 @@ export function useJarvisLive({
   onActionRef.current = onAction;
   const onMistakeRef = useRef(onMistake);
   onMistakeRef.current = onMistake;
+  const onSearchSourcesRef = useRef(onSearchSources);
+  onSearchSourcesRef.current = onSearchSources;
   const onTurnTranscriptRef = useRef(onTurnTranscript);
   onTurnTranscriptRef.current = onTurnTranscript;
   const onErrorRef = useRef(onError);
@@ -743,6 +748,15 @@ export function useJarvisLive({
                   onActionRef.current(action);
                 }
               }
+              if (
+                (Array.isArray(data.sources) && data.sources.length > 0) ||
+                typeof data.groundedAt === 'string'
+              ) {
+                onSearchSourcesRef.current?.({
+                  sources: Array.isArray(data.sources) ? (data.sources as SearchCitation[]) : [],
+                  groundedAt: typeof data.groundedAt === 'string' ? data.groundedAt : undefined,
+                });
+              }
 
               const reply = String(data.reply || 'Done.').trim();
               universalHistoryRef.current = [
@@ -919,6 +933,8 @@ export function useJarvisLive({
             name?: string;
             args?: Record<string, unknown>;
             mistake?: LiveMistakePayload;
+            sources?: SearchCitation[];
+            groundedAt?: string;
             error?: string;
           };
 
@@ -975,6 +991,11 @@ export function useJarvisLive({
             }
           } else if (msg.type === 'mistake' && msg.mistake) {
             onMistakeRef.current(msg.mistake);
+          } else if (msg.type === 'search_sources') {
+            onSearchSourcesRef.current?.({
+              sources: Array.isArray(msg.sources) ? msg.sources : [],
+              groundedAt: typeof msg.groundedAt === 'string' ? msg.groundedAt : undefined,
+            });
           } else if (msg.type === 'action' && msg.name) {
             onActionRef.current({ name: msg.name, args: msg.args ?? {} });
           } else if (msg.type === 'farewell') {
