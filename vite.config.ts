@@ -7,11 +7,13 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const useHttps =
+    process.env.ENABLE_HTTPS === 'true' && !process.env.K_SERVICE;
   return {
     plugins: [
       react(),
       tailwindcss(),
-      basicSsl(),
+      ...(useHttps ? [basicSsl()] : []),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
@@ -116,6 +118,9 @@ export default defineConfig(() => {
       },
     },
     server: {
+      allowedHosts: process.env.K_SERVICE
+        ? (true as const)
+        : ['.run.app', 'localhost', '127.0.0.1'],
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

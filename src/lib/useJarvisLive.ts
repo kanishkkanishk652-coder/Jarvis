@@ -1,7 +1,47 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { JarvisAction, MistakeSeverity, TtsVoiceName } from '../types/jarvis';
+import type {
+  HumorStyle,
+  JarvisAction,
+  JarvisLanguageCode,
+  MistakeSeverity,
+  TtsVoiceName,
+} from '../types/jarvis';
 
 export type LiveVoiceStatus = 'idle' | 'wake-listening' | 'connecting' | 'live';
+
+const WAKE_REGEX =
+  /\b(?:wake\s+up[\s,]+jarvis|(?:hi|hey)[\s,]+jarvis)\b|वेक\s*अप\s*जार्विस|हाय\s*जार्विस|हे\s*जार्विस/i;
+
+const GOODBYE_REGEX =
+  /\b(?:good\s?bye[\s,]+jarvis|jarvis[\s,]+good\s?bye|bye[\s,]+jarvis|jarvis[\s,]+bye)\b|गुड\s*बाय\s*जार्विस|जार्विस\s*गुड\s*बाय|अलविदा\s*जार्विस|जार्विस\s*अलविदा/i;
+
+function getGoodbyeLine(language: JarvisLanguageCode, humorStyle: HumorStyle): string {
+  const byLanguage: Partial<Record<JarvisLanguageCode, string>> = {
+    'hi-IN': 'अलविदा! माइक्रोफ़ोन बंद कर रहा हूँ। जब भी ज़रूरत हो, फिर से बुला लीजिएगा।',
+    hinglish: 'Bye! Mic band kar raha hoon, jab kaam ho tab button dabakar bula lena.',
+    'es-ES': '¡Adiós! Apago el micrófono hasta que vuelvas a llamarme.',
+    'fr-FR': 'Au revoir ! Je coupe le microphone jusqu’à votre retour.',
+    'de-DE': 'Auf Wiedersehen! Ich schalte das Mikrofon aus, bis du mich wieder brauchst.',
+    'ja-JP': 'さようなら。次に呼び出されるまでマイクをオフにします。',
+    'ko-KR': '안녕히 계세요. 다시 부르실 때까지 마이크를 완전히 끌게요.',
+    'pt-BR': 'Até logo! Desligando o microfone até você me chamar de novo.',
+    'ar-SA': 'إلى اللقاء! سأغلق الميكروفون تمامًا حتى تناديني مجددًا.',
+    'zh-CN': '再见！我会关闭麦克风，直到你再次启动我。',
+  };
+  const localized = byLanguage[language];
+  if (localized) return localized;
+
+  if (humorStyle === 'sarcastic') {
+    return 'Goodbye! Shutting off my ears now. Try not to miss me too much.';
+  }
+  if (humorStyle === 'playful') {
+    return 'Catch you later! Microphone is officially off until you tap back in.';
+  }
+  if (humorStyle === 'classic') {
+    return 'Goodbye. Turning off your microphone now until you return.';
+  }
+  return 'Goodbye! Going radio silent and shutting off the microphone until you call.';
+}
 
 export interface LiveMistakePayload {
   documentContext: string;
@@ -12,6 +52,12 @@ export interface LiveMistakePayload {
 
 interface UseJarvisLiveOptions {
   voiceName: TtsVoiceName;
+  language: JarvisLanguageCode;
+  speechLang: string;
+  humorStyle: HumorStyle;
+  customVoiceStyle: string;
+  customGreeting: string;
+  userName?: string;
   wakeWordEnabled: boolean;
   liveVoiceSupported?: boolean;
   getWorkspaceContext: () => Record<string, unknown>;
@@ -30,6 +76,7 @@ interface SpeechRecInstance {
   onerror: ((ev: { error?: string }) => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 }
 
 function floatTo16BitPcmBase64(float32: Float32Array): string {
@@ -65,6 +112,12 @@ function base64PcmToFloat32(base64: string): Float32Array {
 
 export function useJarvisLive({
   voiceName,
+  language,
+  speechLang,
+  humorStyle,
+  customVoiceStyle,
+  customGreeting,
+  userName,
   wakeWordEnabled,
   liveVoiceSupported = true,
   getWorkspaceContext,
@@ -110,8 +163,23 @@ export function useJarvisLive({
   const userDraftRef = useRef('');
   const assistantDraftRef = useRef('');
 
+  const farewellPendingRef = useRef(false);
+  const farewellDeadlineRef = useRef(0);
+
   const voiceNameRef = useRef(voiceName);
   voiceNameRef.current = voiceName;
+  const languageRef = useRef(language);
+  languageRef.current = language;
+  const speechLangRef = useRef(speechLang);
+  speechLangRef.current = speechLang;
+  const humorStyleRef = useRef(humorStyle);
+  humorStyleRef.current = humorStyle;
+  const customVoiceStyleRef = useRef(customVoiceStyle);
+  customVoiceStyleRef.current = customVoiceStyle;
+  const customGreetingRef = useRef(customGreeting);
+  customGreetingRef.current = customGreeting;
+  const userNameRef = useRef(userName);
+  userNameRef.current = userName;
   const wakeEnabledRef = useRef(wakeWordEnabled);
   wakeEnabledRef.current = wakeWordEnabled;
   const liveVoiceSupportedRef = useRef(liveVoiceSupported);
@@ -178,13 +246,21 @@ export function useJarvisLive({
   const stopWakeListener = useCallback(() => {
     wakeActiveRef.current = false;
     if (wakeRecRef.current) {
+      const rec = wakeRecRef.current;
+      wakeRecRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
       try {
-        wakeRecRef.current.onend = null;
-        wakeRecRef.current.stop();
+        rec.abort?.();
       } catch {
         // ignore
       }
-      wakeRecRef.current = null;
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
     }
     if (statusRef.current === 'wake-listening') {
       setStatusSynced('idle');
@@ -193,6 +269,8 @@ export function useJarvisLive({
 
   const teardownLiveResources = useCallback(
     (preserveScreen = false) => {
+      farewellPendingRef.current = false;
+      farewellDeadlineRef.current = 0;
       if (farewellTimerRef.current) {
         clearTimeout(farewellTimerRef.current);
         farewellTimerRef.current = null;
@@ -208,15 +286,21 @@ export function useJarvisLive({
         universalAbortRef.current = null;
       }
       if (universalRecRef.current) {
+        const rec = universalRecRef.current;
+        universalRecRef.current = null;
+        rec.onresult = null;
+        rec.onend = null;
+        rec.onerror = null;
         try {
-          universalRecRef.current.onresult = null;
-          universalRecRef.current.onend = null;
-          universalRecRef.current.onerror = null;
-          universalRecRef.current.stop();
+          rec.abort?.();
         } catch {
           // ignore
         }
-        universalRecRef.current = null;
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
       }
       if (universalAudioRef.current) {
         try {
@@ -392,15 +476,18 @@ export function useJarvisLive({
         wakeRecRef.current = rec;
         rec.continuous = true;
         rec.interimResults = true;
-        rec.lang = 'en-US';
+        rec.lang = speechLangRef.current || 'en-US';
 
         rec.onresult = (ev) => {
           const transcript = Array.from(ev.results)
             .map((r) => r[0].transcript)
             .join(' ');
-          if (/\b(hi|hey)[\s,]+jarvis\b/i.test(transcript)) {
+          if (WAKE_REGEX.test(transcript)) {
             stopWakeListener();
-            void startLiveSession({ watchScreen: screenSharingRef.current });
+            void startLiveSession({
+              watchScreen: screenSharingRef.current,
+              greetOnStart: true,
+            });
           }
         };
 
@@ -408,7 +495,9 @@ export function useJarvisLive({
           if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
             wakeActiveRef.current = false;
             setStatusSynced('idle');
-            onErrorRef.current('Microphone permission is required for "Hi Jarvis" wake detection.');
+            onErrorRef.current(
+              'Microphone permission is required for "Wake up Jarvis" detection.'
+            );
           }
         };
 
@@ -440,6 +529,9 @@ export function useJarvisLive({
         body: JSON.stringify({
           text: cleanText,
           voice: voiceNameRef.current,
+          language: languageRef.current,
+          humorStyle: humorStyleRef.current,
+          customVoiceStyle: customVoiceStyleRef.current,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -474,6 +566,7 @@ export function useJarvisLive({
         try {
           window.speechSynthesis.cancel();
           const utter = new SpeechSynthesisUtterance(cleanText);
+          utter.lang = speechLangRef.current || 'en-US';
           utter.rate = 1.03;
           utter.onend = () => resolve();
           utter.onerror = () => resolve();
@@ -488,44 +581,53 @@ export function useJarvisLive({
   const stopLiveSession = useCallback(
     (resumeWake = false) => {
       watchScreenModeRef.current = false;
+      stopWakeListener();
       teardownLiveResources(false);
       setStatusSynced('idle');
       if (resumeWake && wakeEnabledRef.current) {
         window.setTimeout(() => startWakeListener(), 300);
       }
     },
-    [startWakeListener, teardownLiveResources]
+    [startWakeListener, stopWakeListener, teardownLiveResources]
   );
 
-  const startUniversalLiveSession = useCallback(async () => {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecInstance;
-      webkitSpeechRecognition?: new () => SpeechRecInstance;
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      onErrorRef.current(
-        'Hands-free voice loop requires Chrome or Edge speech recognition, or use the mic/chat bar below.'
-      );
-      setStatusSynced('idle');
-      return;
-    }
+  const startUniversalLiveSession = useCallback(
+    async (greetOnStart = false) => {
+      const win = window as unknown as {
+        SpeechRecognition?: new () => SpeechRecInstance;
+        webkitSpeechRecognition?: new () => SpeechRecInstance;
+      };
+      const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        onErrorRef.current(
+          'Hands-free voice loop requires Chrome or Edge speech recognition, or use the mic/chat bar below.'
+        );
+        setStatusSynced('idle');
+        return;
+      }
 
-    universalLoopActiveRef.current = true;
-    universalHistoryRef.current = [];
-    setStatusSynced('live');
+      farewellPendingRef.current = false;
+      universalLoopActiveRef.current = true;
+      universalHistoryRef.current = [];
+      setStatusSynced('live');
 
-    const listenNextTurn = () => {
-      if (!universalLoopActiveRef.current || statusRef.current !== 'live') return;
+      const listenNextTurn = () => {
+        if (
+          !universalLoopActiveRef.current ||
+          farewellPendingRef.current ||
+          statusRef.current !== 'live'
+        ) {
+          return;
+        }
 
-      try {
-        const rec = new SpeechRec();
-        universalRecRef.current = rec;
-        rec.continuous = false;
-        rec.interimResults = true;
-        rec.lang = 'en-US';
-        userDraftRef.current = '';
-        setLiveUserDraft('');
+        try {
+          const rec = new SpeechRec();
+          universalRecRef.current = rec;
+          rec.continuous = false;
+          rec.interimResults = true;
+          rec.lang = speechLangRef.current || 'en-US';
+          userDraftRef.current = '';
+          setLiveUserDraft('');
 
         rec.onresult = (ev) => {
           if (!universalLoopActiveRef.current) return;
@@ -556,15 +658,18 @@ export function useJarvisLive({
             return;
           }
 
-          if (/\bgood\s?bye[\s,]+jarvis\b/i.test(spoken)) {
+          if (GOODBYE_REGEX.test(spoken)) {
+            farewellPendingRef.current = true;
             onTurnTranscriptRef.current('user', spoken);
-            const byeLine = 'Standing by whenever you need me.';
+            const byeLine = getGoodbyeLine(
+              languageRef.current,
+              humorStyleRef.current
+            );
             assistantDraftRef.current = byeLine;
             setLiveAssistantDraft(byeLine);
-            void speakUniversalReply(byeLine).then(() => {
-              if (universalLoopActiveRef.current) {
-                stopLiveSession(true);
-              }
+            void speakUniversalReply(byeLine).finally(() => {
+              // Strictly disable microphone and never resume wake listener on goodbye
+              stopLiveSession(false);
             });
             return;
           }
@@ -585,6 +690,11 @@ export function useJarvisLive({
                   message: spoken,
                   history: universalHistoryRef.current,
                   workspaceContext: getContextRef.current(),
+                  voicePrefs: {
+                    language: languageRef.current,
+                    humorStyle: humorStyleRef.current,
+                    customVoiceStyle: customVoiceStyleRef.current,
+                  },
                 }),
               });
               const data = await res.json();
@@ -641,13 +751,70 @@ export function useJarvisLive({
       }
     };
 
-    listenNextTurn();
-  }, [speakUniversalReply, stopLiveSession]);
+      if (greetOnStart) {
+        let greeting = customGreetingRef.current.trim();
+        if (!greeting) {
+          setLiveAssistantDraft('Waking up...');
+          const ctrl = new AbortController();
+          universalAbortRef.current = ctrl;
+          try {
+            const firstName = userNameRef.current?.trim().split(/\s+/)[0] || '';
+            const res = await fetch('/api/jarvis/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: ctrl.signal,
+              body: JSON.stringify({
+                message: `The user${firstName ? ` (${firstName})` : ''} just woke you up by saying "Wake up Jarvis". Reply with a single crisp greeting sentence in your configured language and humor tone asking how you can help.`,
+                history: [],
+                workspaceContext: getContextRef.current(),
+                voicePrefs: {
+                  language: languageRef.current,
+                  humorStyle: humorStyleRef.current,
+                  customVoiceStyle: customVoiceStyleRef.current,
+                },
+              }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && typeof data.reply === 'string' && data.reply.trim()) {
+              greeting = data.reply.trim();
+            }
+          } catch {
+            // fall back to default greeting below
+          } finally {
+            if (universalAbortRef.current === ctrl) {
+              universalAbortRef.current = null;
+            }
+          }
+          if (!greeting) {
+            greeting = "I'm awake! What are we working on today?";
+          }
+        }
+
+        if (!universalLoopActiveRef.current) return;
+        universalHistoryRef.current = [{ role: 'assistant', text: greeting }];
+        assistantDraftRef.current = greeting;
+        setLiveAssistantDraft(greeting);
+        await speakUniversalReply(greeting);
+        if (!universalLoopActiveRef.current || farewellPendingRef.current) return;
+        onTurnTranscriptRef.current('assistant', greeting);
+        assistantDraftRef.current = '';
+        setLiveAssistantDraft('');
+      }
+
+      listenNextTurn();
+    },
+    [speakUniversalReply, stopLiveSession]
+  );
 
   const startLiveSession = useCallback(
-    async (options?: { watchScreen?: boolean; preserveScreen?: boolean }) => {
+    async (options?: {
+      watchScreen?: boolean;
+      preserveScreen?: boolean;
+      greetOnStart?: boolean;
+    }) => {
       const watchScreen = Boolean(options?.watchScreen ?? screenSharingRef.current);
       const preserveScreen = Boolean(options?.preserveScreen);
+      const greetOnStart = Boolean(options?.greetOnStart);
 
       if (statusRef.current === 'connecting') return;
       if (statusRef.current === 'live') {
@@ -664,7 +831,7 @@ export function useJarvisLive({
       setStatusSynced('connecting');
 
       if (!liveVoiceSupportedRef.current) {
-        await startUniversalLiveSession();
+        await startUniversalLiveSession(greetOnStart && !watchScreen);
         return;
       }
 
@@ -695,6 +862,12 @@ export function useJarvisLive({
             JSON.stringify({
               type: 'start',
               voiceName: voiceNameRef.current,
+              language: languageRef.current,
+              humorStyle: humorStyleRef.current,
+              customVoiceStyle: customVoiceStyleRef.current,
+              customGreeting: customGreetingRef.current,
+              greetOnStart: greetOnStart && !watchScreen,
+              userName: userNameRef.current || '',
               watchScreen,
               workspaceContext: getContextRef.current(),
             })
@@ -721,7 +894,7 @@ export function useJarvisLive({
 
             processor.onaudioprocess = (e) => {
               if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-              if (statusRef.current !== 'live') return;
+              if (statusRef.current !== 'live' || farewellPendingRef.current) return;
               const pcmBase64 = floatTo16BitPcmBase64(e.inputBuffer.getChannelData(0));
               wsRef.current.send(JSON.stringify({ type: 'audio', data: pcmBase64 }));
             };
@@ -768,10 +941,31 @@ export function useJarvisLive({
           } else if (msg.type === 'action' && msg.name) {
             onActionRef.current({ name: msg.name, args: msg.args ?? {} });
           } else if (msg.type === 'farewell') {
-            if (!farewellTimerRef.current) {
-              farewellTimerRef.current = window.setTimeout(() => {
-                stopLiveSession(true);
-              }, 2200);
+            if (!farewellPendingRef.current) {
+              farewellPendingRef.current = true;
+              farewellDeadlineRef.current = Date.now() + 5500;
+              // Mute microphone tracks immediately while letting Jarvis finish speaking goodbye
+              if (mediaStreamRef.current) {
+                for (const track of mediaStreamRef.current.getTracks()) {
+                  track.enabled = false;
+                }
+              }
+              const finishShutdown = () => {
+                const ctx = outputCtxRef.current;
+                const remainingMs = ctx
+                  ? Math.max(0, (nextStartTimeRef.current - ctx.currentTime) * 1000)
+                  : 0;
+                if (remainingMs > 120 && Date.now() < farewellDeadlineRef.current) {
+                  farewellTimerRef.current = window.setTimeout(
+                    finishShutdown,
+                    Math.min(remainingMs + 180, farewellDeadlineRef.current - Date.now() + 50)
+                  );
+                  return;
+                }
+                // Strictly close session & mic; never resume wake listener on goodbye
+                stopLiveSession(false);
+              };
+              farewellTimerRef.current = window.setTimeout(finishShutdown, 2400);
             }
           } else if (msg.type === 'error') {
             onErrorRef.current(msg.error || 'Gemini Live connection failed.');
@@ -879,9 +1073,28 @@ export function useJarvisLive({
     }
   }, [sendCurrentScreenFrame, startLiveSession, stopScreenWatch]);
 
+  // Stop wake listener immediately if user disables Wake Word mode
+  useEffect(() => {
+    if (!wakeWordEnabled && statusRef.current === 'wake-listening') {
+      stopWakeListener();
+    }
+  }, [wakeWordEnabled, stopWakeListener]);
+
+  // Refresh wake recognizer language if user switches language while listening for wake word
+  useEffect(() => {
+    if (statusRef.current === 'wake-listening' && wakeActiveRef.current) {
+      startWakeListener();
+    }
+  }, [speechLang, startWakeListener]);
+
   useEffect(() => {
     return () => {
       wakeActiveRef.current = false;
+      try {
+        wakeRecRef.current?.abort?.();
+      } catch {
+        // ignore
+      }
       try {
         wakeRecRef.current?.stop();
       } catch {

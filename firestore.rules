@@ -49,6 +49,10 @@ service cloud.firestore {
           'palmWaveMute',
           'airPinchScroll',
           'gazeToWake',
+          'language',
+          'humorStyle',
+          'customVoiceStyle',
+          'customGreeting',
           'updatedAt'
         ])
         && data.uid is string
@@ -66,6 +70,24 @@ service cloud.firestore {
         && data.palmWaveMute is bool
         && data.airPinchScroll is bool
         && data.gazeToWake is bool
+        && (!('language' in data) || (
+          data.language is string
+          && data.language.size() >= 2
+          && data.language.size() <= 16
+          && data.language in ['en-US', 'en-IN', 'en-GB', 'hi-IN', 'hinglish', 'es-ES', 'fr-FR', 'de-DE', 'ja-JP', 'ko-KR', 'pt-BR', 'ar-SA', 'zh-CN']
+        ))
+        && (!('humorStyle' in data) || (
+          data.humorStyle is string
+          && data.humorStyle in ['classic', 'witty', 'sarcastic', 'playful']
+        ))
+        && (!('customVoiceStyle' in data) || (
+          data.customVoiceStyle is string
+          && data.customVoiceStyle.size() <= 240
+        ))
+        && (!('customGreeting' in data) || (
+          data.customGreeting is string
+          && data.customGreeting.size() <= 160
+        ))
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -206,6 +228,10 @@ service cloud.firestore {
           'palmWaveMute',
           'airPinchScroll',
           'gazeToWake',
+          'language',
+          'humorStyle',
+          'customVoiceStyle',
+          'customGreeting',
           'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isOwner(userId);

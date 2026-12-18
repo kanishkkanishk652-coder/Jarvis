@@ -9,6 +9,7 @@ interface NeuralCorePanelProps {
   thinking: boolean;
   liveStatus: LiveVoiceStatus;
   liveVoiceMode?: 'gemini' | 'universal';
+  speechLang?: string;
   liveUserDraft: string;
   liveAssistantDraft: string;
   screenSharing: boolean;
@@ -42,6 +43,7 @@ interface SpeechRecognitionInstance {
   onerror: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 }
 
 export function NeuralCorePanel({
@@ -50,6 +52,7 @@ export function NeuralCorePanel({
   thinking,
   liveStatus,
   liveVoiceMode = 'gemini',
+  speechLang = 'en-US',
   liveUserDraft,
   liveAssistantDraft,
   screenSharing,
@@ -87,6 +90,7 @@ export function NeuralCorePanel({
   useEffect(() => {
     return () => {
       try {
+        recognitionRef.current?.abort?.();
         recognitionRef.current?.stop();
       } catch {
         // ignore
@@ -129,7 +133,7 @@ export function NeuralCorePanel({
         }
         const rec = new SpeechRec();
         recognitionRef.current = rec;
-        rec.lang = 'en-US';
+        rec.lang = speechLang || 'en-US';
         rec.interimResults = true;
         setDictating(true);
         latestTranscriptRef.current = '';
@@ -184,7 +188,7 @@ export function NeuralCorePanel({
         : liveStatus === 'connecting'
           ? 'Connecting Live...'
           : liveStatus === 'wake-listening'
-            ? 'Say "Hi Jarvis"'
+            ? 'Say "Wake up Jarvis"'
             : thinking
               ? 'Processing Command'
               : speakingMessageId
@@ -268,15 +272,15 @@ export function NeuralCorePanel({
           {liveStatus === 'live'
             ? 'Live with Jarvis'
             : liveStatus === 'wake-listening'
-              ? 'Listening for "Hi Jarvis"'
+              ? 'Listening for "Wake up Jarvis"'
               : 'Speak or type to Jarvis'}
         </h2>
         <p className="font-body text-[14px] leading-[20px] text-on-surface-variant text-pretty">
           {liveStatus === 'live'
-            ? 'Hands-free voice connected. Say "Goodbye Jarvis" to end.'
+            ? 'Hands-free voice connected. Say "Jarvis goodbye" to turn the mic completely off.'
             : liveVoiceMode === 'universal'
-              ? 'Tap the core for hands-free voice, or say "Hi Jarvis" anytime.'
-              : 'Tap the core for Gemini Live voice, or enable the "Hi Jarvis" wake listener.'}
+              ? 'Tap the core for hands-free voice, or say "Wake up Jarvis" to wake & greet.'
+              : 'Tap the core for Gemini Live voice, or enable the "Wake up Jarvis" wake listener.'}
         </p>
       </div>
 
@@ -326,7 +330,7 @@ export function NeuralCorePanel({
             <span>
               {liveStatus === 'wake-listening'
                 ? 'Stop Wake Listener'
-                : 'Listen for "Hi Jarvis"'}
+                : 'Listen for "Wake up Jarvis"'}
             </span>
           </button>
         )}
@@ -387,7 +391,7 @@ export function NeuralCorePanel({
         {messages.length === 0 && !liveUserDraft && !liveAssistantDraft ? (
           <div className="rounded-xl bg-surface-container p-4 border border-outline-variant text-center">
             <p className="font-body text-[13px] text-on-surface-variant">
-              Tap Start Live Voice or say "Hi Jarvis" to start a real-time conversation, or type below.
+              Tap Start Live Voice or say &ldquo;Wake up Jarvis&rdquo; for a greeting and live chat. Say &ldquo;Jarvis goodbye&rdquo; to turn the mic completely off.
             </p>
           </div>
         ) : (

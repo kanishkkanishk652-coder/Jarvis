@@ -27,6 +27,40 @@
         "palmWaveMute": { "type": "boolean" },
         "airPinchScroll": { "type": "boolean" },
         "gazeToWake": { "type": "boolean" },
+        "language": {
+          "type": "string",
+          "enum": [
+            "en-US",
+            "en-IN",
+            "en-GB",
+            "hi-IN",
+            "hinglish",
+            "es-ES",
+            "fr-FR",
+            "de-DE",
+            "ja-JP",
+            "ko-KR",
+            "pt-BR",
+            "ar-SA",
+            "zh-CN"
+          ],
+          "minLength": 2,
+          "maxLength": 16
+        },
+        "humorStyle": {
+          "type": "string",
+          "enum": ["classic", "witty", "sarcastic", "playful"],
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "customVoiceStyle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "customGreeting": {
+          "type": "string",
+          "maxLength": 160
+        },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [

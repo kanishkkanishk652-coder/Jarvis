@@ -9,6 +9,21 @@ export type NavSection =
   | 'work-hub'
   | 'website-studio';
 export type TtsVoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+export type HumorStyle = 'classic' | 'witty' | 'sarcastic' | 'playful';
+export type JarvisLanguageCode =
+  | 'en-US'
+  | 'en-IN'
+  | 'en-GB'
+  | 'hi-IN'
+  | 'hinglish'
+  | 'es-ES'
+  | 'fr-FR'
+  | 'de-DE'
+  | 'ja-JP'
+  | 'ko-KR'
+  | 'pt-BR'
+  | 'ar-SA'
+  | 'zh-CN';
 
 export interface ScheduleItem {
   id: string;
@@ -72,6 +87,10 @@ export interface VoiceGestureConfig {
   gazeToWake: boolean;
   spokenReplies: boolean;
   voiceName: TtsVoiceName;
+  language: JarvisLanguageCode;
+  humorStyle: HumorStyle;
+  customVoiceStyle: string;
+  customGreeting: string;
 }
 
 export interface NotificationItem {

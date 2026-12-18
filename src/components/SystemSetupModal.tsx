@@ -110,7 +110,7 @@ export function SystemSetupModal({
               {liveVoiceSupported
                 ? 'Gemini Live real-time audio & screen-watch enabled.'
                 : aiConfigured
-                  ? 'Universal Hands-Free Voice Loop active ("Hi Jarvis" & "Goodbye Jarvis").'
+                  ? 'Universal Hands-Free Voice Loop active ("Wake up Jarvis" & "Jarvis goodbye").'
                   : 'Run npm run setup on your computer to add any AI key.'}
             </p>
           </div>

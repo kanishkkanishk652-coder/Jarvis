@@ -26,7 +26,12 @@ import { TaskShortcutsCard } from './components/TaskShortcutsCard';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { VoiceGestureCard } from './components/VoiceGestureCard';
 import { WebsiteBuilderCard } from './components/WebsiteBuilderCard';
-import { INITIAL_VOICE_CONFIG } from './data/initialWorkspace';
+import {
+  ALLOWED_HUMOR_STYLES,
+  ALLOWED_LANGUAGE_CODES,
+  getLanguageOption,
+  INITIAL_VOICE_CONFIG,
+} from './data/initialWorkspace';
 import {
   clearAccessToken,
   db,
@@ -53,7 +58,9 @@ import type {
   DocumentMistake,
   EmailDraftPayload,
   GmailDraftItem,
+  HumorStyle,
   JarvisAction,
+  JarvisLanguageCode,
   NavSection,
   NotificationItem,
   ScheduleItem,
@@ -72,6 +79,35 @@ function formatNowTime(): string {
 
 function makeDocId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function getVoicePreviewLine(config: VoiceGestureConfig): string {
+  const custom = config.customGreeting.trim();
+  if (custom) return custom;
+  const localized: Partial<Record<JarvisLanguageCode, string>> = {
+    'hi-IN': 'नमस्ते! मैं जार्विस हूँ। आपकी चुनी हुई आवाज़ और अंदाज़ बिल्कुल तैयार है।',
+    hinglish: 'Hey! Main Jarvis hoon. Aapki voice aur humor style bilkul ready hai!',
+    'es-ES': '¡Hola! Soy Jarvis. Tu voz y estilo ya están listos.',
+    'fr-FR': 'Bonjour ! Je suis Jarvis. Votre voix et votre ton sont prêts.',
+    'de-DE': 'Hallo! Ich bin Jarvis. Deine Stimme und dein Ton sind bereit.',
+    'ja-JP': 'こんにちは、ジャービスです。声とトーンの準備ができました。',
+    'ko-KR': '안녕하세요, 자비스입니다. 선택하신 목소리와 톤이 준비되었습니다.',
+    'pt-BR': 'Olá! Eu sou o Jarvis. Sua voz e estilo estão prontos.',
+    'ar-SA': 'مرحبًا! أنا جارفيس. صوتك وأسلوبك جاهزان الآن.',
+    'zh-CN': '你好，我是贾维斯。你的语音和风格已经准备好了。',
+  };
+  const byLang = localized[config.language];
+  if (byLang) return byLang;
+  if (config.humorStyle === 'classic') {
+    return 'Good day. Jarvis is online and ready to assist you.';
+  }
+  if (config.humorStyle === 'sarcastic') {
+    return 'Oh good, you woke me up. What impossible task are we tackling first?';
+  }
+  if (config.humorStyle === 'playful') {
+    return 'Hey there! Jarvis is awake and ready to crush today’s list with you!';
+  }
+  return 'Jarvis online. Ready whenever you are, preferably before the coffee gets cold.';
 }
 
 export default function App() {
@@ -399,6 +435,24 @@ export default function App() {
                 ? d.spokenReplies
                 : prev.spokenReplies,
             voiceName: d.voiceName ?? prev.voiceName,
+            language:
+              typeof d.language === 'string' &&
+              ALLOWED_LANGUAGE_CODES.has(d.language as JarvisLanguageCode)
+                ? (d.language as JarvisLanguageCode)
+                : prev.language,
+            humorStyle:
+              typeof d.humorStyle === 'string' &&
+              ALLOWED_HUMOR_STYLES.has(d.humorStyle as HumorStyle)
+                ? (d.humorStyle as HumorStyle)
+                : prev.humorStyle,
+            customVoiceStyle:
+              typeof d.customVoiceStyle === 'string'
+                ? d.customVoiceStyle.slice(0, 240)
+                : prev.customVoiceStyle,
+            customGreeting:
+              typeof d.customGreeting === 'string'
+                ? d.customGreeting.slice(0, 160)
+                : prev.customGreeting,
           }));
         } else {
           hasSettingsDocRef.current = false;
@@ -585,37 +639,44 @@ export default function App() {
   // Persist user settings cleanly to Firestore
   const persistSettings = useCallback(
     async (nextFocusShield: boolean, nextVoiceConfig: VoiceGestureConfig) => {
+      if (sliderSaveTimeoutRef.current) {
+        clearTimeout(sliderSaveTimeoutRef.current);
+        sliderSaveTimeoutRef.current = null;
+      }
       const currentUser = userRef.current;
       const currentUid = currentUser?.uid;
       if (!currentUid || currentUser?.isLocalDev) return;
       const ref = doc(db, 'users', currentUid);
+      const safeLanguage = ALLOWED_LANGUAGE_CODES.has(nextVoiceConfig.language)
+        ? nextVoiceConfig.language
+        : INITIAL_VOICE_CONFIG.language;
+      const safeHumorStyle = ALLOWED_HUMOR_STYLES.has(nextVoiceConfig.humorStyle)
+        ? nextVoiceConfig.humorStyle
+        : INITIAL_VOICE_CONFIG.humorStyle;
+      const payload = {
+        focusShield: nextFocusShield,
+        spokenReplies: nextVoiceConfig.spokenReplies,
+        voiceName: nextVoiceConfig.voiceName,
+        captureMode: nextVoiceConfig.captureMode,
+        micSensitivity: nextVoiceConfig.micSensitivity,
+        palmWaveMute: nextVoiceConfig.palmWaveMute,
+        airPinchScroll: nextVoiceConfig.airPinchScroll,
+        gazeToWake: nextVoiceConfig.gazeToWake,
+        language: safeLanguage,
+        humorStyle: safeHumorStyle,
+        customVoiceStyle: (nextVoiceConfig.customVoiceStyle || '').slice(0, 240),
+        customGreeting: (nextVoiceConfig.customGreeting || '').slice(0, 160),
+        updatedAt: serverTimestamp(),
+      };
       try {
         if (!hasSettingsDocRef.current) {
           hasSettingsDocRef.current = true;
           await setDoc(ref, {
             uid: currentUid,
-            focusShield: nextFocusShield,
-            spokenReplies: nextVoiceConfig.spokenReplies,
-            voiceName: nextVoiceConfig.voiceName,
-            captureMode: nextVoiceConfig.captureMode,
-            micSensitivity: nextVoiceConfig.micSensitivity,
-            palmWaveMute: nextVoiceConfig.palmWaveMute,
-            airPinchScroll: nextVoiceConfig.airPinchScroll,
-            gazeToWake: nextVoiceConfig.gazeToWake,
-            updatedAt: serverTimestamp(),
+            ...payload,
           });
         } else {
-          await updateDoc(ref, {
-            focusShield: nextFocusShield,
-            spokenReplies: nextVoiceConfig.spokenReplies,
-            voiceName: nextVoiceConfig.voiceName,
-            captureMode: nextVoiceConfig.captureMode,
-            micSensitivity: nextVoiceConfig.micSensitivity,
-            palmWaveMute: nextVoiceConfig.palmWaveMute,
-            airPinchScroll: nextVoiceConfig.airPinchScroll,
-            gazeToWake: nextVoiceConfig.gazeToWake,
-            updatedAt: serverTimestamp(),
-          });
+          await updateDoc(ref, payload);
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, `users/${currentUid}`);
@@ -631,26 +692,31 @@ export default function App() {
   };
 
   const handleVoiceConfigChange = (next: VoiceGestureConfig) => {
-    const sensitivityOnlyChanged =
-      next.micSensitivity !== voiceConfig.micSensitivity &&
-      next.captureMode === voiceConfig.captureMode &&
-      next.spokenReplies === voiceConfig.spokenReplies &&
-      next.voiceName === voiceConfig.voiceName &&
-      next.palmWaveMute === voiceConfig.palmWaveMute &&
-      next.airPinchScroll === voiceConfig.airPinchScroll &&
-      next.gazeToWake === voiceConfig.gazeToWake;
+    const discreteChanged =
+      next.captureMode !== voiceConfig.captureMode ||
+      next.spokenReplies !== voiceConfig.spokenReplies ||
+      next.voiceName !== voiceConfig.voiceName ||
+      next.language !== voiceConfig.language ||
+      next.humorStyle !== voiceConfig.humorStyle ||
+      next.palmWaveMute !== voiceConfig.palmWaveMute ||
+      next.airPinchScroll !== voiceConfig.airPinchScroll ||
+      next.gazeToWake !== voiceConfig.gazeToWake;
 
     setVoiceConfig(next);
+    voiceConfigRef.current = next;
 
-    if (sensitivityOnlyChanged) {
-      if (sliderSaveTimeoutRef.current) {
-        clearTimeout(sliderSaveTimeoutRef.current);
-      }
+    if (sliderSaveTimeoutRef.current) {
+      clearTimeout(sliderSaveTimeoutRef.current);
+      sliderSaveTimeoutRef.current = null;
+    }
+
+    if (!discreteChanged) {
       sliderSaveTimeoutRef.current = window.setTimeout(() => {
-        void persistSettings(focusShieldRef.current, next);
-      }, 600);
+        sliderSaveTimeoutRef.current = null;
+        void persistSettings(focusShieldRef.current, voiceConfigRef.current);
+      }, 1000);
     } else {
-      void persistSettings(focusShield, next);
+      void persistSettings(focusShieldRef.current, next);
     }
   };
 
@@ -833,6 +899,9 @@ export default function App() {
           body: JSON.stringify({
             text: msg.text,
             voice: voiceConfigRef.current.voiceName,
+            language: voiceConfigRef.current.language,
+            humorStyle: voiceConfigRef.current.humorStyle,
+            customVoiceStyle: voiceConfigRef.current.customVoiceStyle,
           }),
         });
         const data = await res.json();
@@ -843,6 +912,7 @@ export default function App() {
         if (data.fallbackBrowserSpeech || !data.audioBase64) {
           if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
             const utter = new SpeechSynthesisUtterance(msg.text.slice(0, 1000));
+            utter.lang = getLanguageOption(voiceConfigRef.current.language).speechLang;
             utter.rate = 1.02;
             utter.onend = () => setSpeakingMessageId(null);
             utter.onerror = () => setSpeakingMessageId(null);
@@ -879,6 +949,19 @@ export default function App() {
     },
     [stopSpeaking]
   );
+
+  const handleTestVoice = useCallback(() => {
+    if (speakingMessageId === 'voice-preview') {
+      stopSpeaking();
+      return;
+    }
+    void speakMessage({
+      id: 'voice-preview',
+      role: 'assistant',
+      timestamp: formatNowTime(),
+      text: getVoicePreviewLine(voiceConfigRef.current),
+    });
+  }, [speakMessage, speakingMessageId, stopSpeaking]);
 
   const handleCreateWorkItem = useCallback(
     async (payload: {
@@ -1498,6 +1581,8 @@ export default function App() {
     };
   }, []);
 
+  const activeLanguage = getLanguageOption(voiceConfig.language);
+
   const {
     liveStatus,
     liveUserDraft,
@@ -1512,6 +1597,12 @@ export default function App() {
     stopScreenWatch,
   } = useJarvisLive({
     voiceName: voiceConfig.voiceName,
+    language: voiceConfig.language,
+    speechLang: activeLanguage.speechLang,
+    humorStyle: voiceConfig.humorStyle,
+    customVoiceStyle: voiceConfig.customVoiceStyle,
+    customGreeting: voiceConfig.customGreeting,
+    userName: user?.displayName || undefined,
     wakeWordEnabled: voiceConfig.captureMode === 'Wake "Jarvis"',
     liveVoiceSupported: aiHealth.liveVoiceSupported,
     getWorkspaceContext,
@@ -1699,7 +1790,7 @@ export default function App() {
       } else if (code === 'auth/unauthorized-domain') {
         const host =
           typeof window !== 'undefined' ? window.location.host : 'this domain';
-        msg = `Domain "${host}" is not authorized in Firebase Auth. Open https://localhost:3000 or add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+        msg = `Domain "${host}" is not authorized in Firebase Auth. Open http://localhost:3000 or add it in Firebase Console → Authentication → Settings → Authorized domains.`;
       } else if (code === 'auth/operation-not-allowed') {
         msg =
           'Google Sign-In is not enabled for this Firebase project. Enable Google in Firebase Console → Authentication → Sign-in method.';
@@ -1708,7 +1799,7 @@ export default function App() {
           'Network error connecting to Google/Firebase Auth. Check your connection and try again.';
       } else if (code === 'auth/internal-error') {
         msg =
-          'Google sign-in encountered a browser/origin error (auth/internal-error). Ensure you are on https://localhost:3000 and third-party popups are permitted.';
+          'Google sign-in encountered a browser/origin error (auth/internal-error). Ensure you are on http://localhost:3000 and third-party popups are permitted.';
       } else {
         msg =
           rawMessage ||
@@ -1820,6 +1911,11 @@ export default function App() {
           message: trimmed,
           history: messages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
           workspaceContext: getWorkspaceContext(),
+          voicePrefs: {
+            language: voiceConfigRef.current.language,
+            humorStyle: voiceConfigRef.current.humorStyle,
+            customVoiceStyle: voiceConfigRef.current.customVoiceStyle,
+          },
         }),
       });
 
@@ -2172,6 +2268,7 @@ export default function App() {
               thinking={thinking}
               liveStatus={liveStatus}
               liveVoiceMode={aiHealth.liveVoiceSupported ? 'gemini' : 'universal'}
+              speechLang={activeLanguage.speechLang}
               liveUserDraft={liveUserDraft}
               liveAssistantDraft={liveAssistantDraft}
               screenSharing={screenSharing}
@@ -2246,6 +2343,8 @@ export default function App() {
             <VoiceGestureCard
               config={voiceConfig}
               onChange={handleVoiceConfigChange}
+              onTestVoice={handleTestVoice}
+              testingVoice={speakingMessageId === 'voice-preview'}
             />
 
             <TaskShortcutsCard

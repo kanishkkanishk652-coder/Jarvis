@@ -1,8 +1,17 @@
-import type { CaptureMode, TtsVoiceName, VoiceGestureConfig } from '../types/jarvis';
+import { HUMOR_OPTIONS, LANGUAGE_OPTIONS } from '../data/initialWorkspace';
+import type {
+  CaptureMode,
+  HumorStyle,
+  JarvisLanguageCode,
+  TtsVoiceName,
+  VoiceGestureConfig,
+} from '../types/jarvis';
 
 interface VoiceGestureCardProps {
   config: VoiceGestureConfig;
   onChange: (next: VoiceGestureConfig) => void;
+  onTestVoice?: () => void;
+  testingVoice?: boolean;
 }
 
 const CAPTURE_MODES: Array<{ value: CaptureMode; label: string }> = [
@@ -13,7 +22,16 @@ const CAPTURE_MODES: Array<{ value: CaptureMode; label: string }> = [
 
 const TTS_VOICES: TtsVoiceName[] = ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'];
 
-export function VoiceGestureCard({ config, onChange }: VoiceGestureCardProps) {
+export function VoiceGestureCard({
+  config,
+  onChange,
+  onTestVoice,
+  testingVoice = false,
+}: VoiceGestureCardProps) {
+  const activeHumor =
+    HUMOR_OPTIONS.find((opt) => opt.value === config.humorStyle) ??
+    HUMOR_OPTIONS[1];
+
   return (
     <div
       id="voice-gesture-config"
@@ -28,11 +46,14 @@ export function VoiceGestureCard({ config, onChange }: VoiceGestureCardProps) {
         </span>
       </div>
 
-      {/* Spoken Replies Toggle & Voice */}
+      {/* Spoken Replies Toggle, Voice, Language & Humor */}
       <div className="rounded-lg bg-surface-container p-4 border border-outline-variant flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="material-symbols-outlined text-[20px] text-primary shrink-0" aria-hidden="true">
+            <span
+              className="material-symbols-outlined text-[20px] text-primary shrink-0"
+              aria-hidden="true"
+            >
               record_voice_over
             </span>
             <div className="flex flex-col min-w-0">
@@ -85,6 +106,111 @@ export function VoiceGestureCard({ config, onChange }: VoiceGestureCardProps) {
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant">
+          <span className="font-label text-[12px] font-semibold text-on-surface-variant">
+            Language
+          </span>
+          <select
+            aria-label="Jarvis language"
+            value={config.language}
+            onChange={(e) =>
+              onChange({
+                ...config,
+                language: e.target.value as JarvisLanguageCode,
+              })
+            }
+            className="max-w-[180px] rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-primary focus:border-primary focus:outline-none cursor-pointer truncate"
+          >
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-col gap-1.5 pt-2 border-t border-outline-variant">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-label text-[12px] font-semibold text-on-surface-variant">
+              Humor &amp; Tone
+            </span>
+            <select
+              aria-label="Jarvis humor and tone"
+              value={config.humorStyle}
+              onChange={(e) =>
+                onChange({ ...config, humorStyle: e.target.value as HumorStyle })
+              }
+              className="rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-primary focus:border-primary focus:outline-none cursor-pointer"
+            >
+              {HUMOR_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <span className="font-body text-[11px] leading-[15px] text-on-surface-variant">
+            {activeHumor.description}
+          </span>
+        </div>
+
+        <label className="flex flex-col gap-1 pt-2 border-t border-outline-variant">
+          <span className="font-label text-[12px] font-semibold text-on-surface-variant">
+            Custom Humor / Voice Style
+          </span>
+          <input
+            type="text"
+            maxLength={240}
+            value={config.customVoiceStyle}
+            onChange={(e) =>
+              onChange({
+                ...config,
+                customVoiceStyle: e.target.value.slice(0, 240),
+              })
+            }
+            placeholder="e.g. Dry jokes about coffee & coding"
+            className="w-full rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-1.5 font-body text-[12px] leading-[18px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1">
+          <span className="font-label text-[12px] font-semibold text-on-surface-variant">
+            Custom Wake Greeting
+          </span>
+          <input
+            type="text"
+            maxLength={160}
+            value={config.customGreeting}
+            onChange={(e) =>
+              onChange({
+                ...config,
+                customGreeting: e.target.value.slice(0, 160),
+              })
+            }
+            placeholder="e.g. At your service, boss! What's first?"
+            className="w-full rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-1.5 font-body text-[12px] leading-[18px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
+          />
+        </label>
+
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant">
+          <span className="font-body text-[11px] leading-[15px] text-on-surface-variant">
+            &ldquo;Wake up Jarvis&rdquo; greets &middot; &ldquo;Jarvis goodbye&rdquo; turns mic off
+          </span>
+          {onTestVoice && (
+            <button
+              type="button"
+              onClick={onTestVoice}
+              disabled={testingVoice}
+              className="inline-flex items-center gap-1 rounded-full bg-surface-container-high border border-outline-variant px-3 py-1 font-label text-[11px] font-semibold text-on-surface hover:border-primary hover:text-primary transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                {testingVoice ? 'graphic_eq' : 'play_arrow'}
+              </span>
+              <span>{testingVoice ? 'Playing...' : 'Test Voice'}</span>
+            </button>
+          )}
         </div>
       </div>
 

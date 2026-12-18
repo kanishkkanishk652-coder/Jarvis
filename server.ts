@@ -196,6 +196,83 @@ function getLiveAiClient(apiKey: string): GoogleGenAI {
 
 const ALLOWED_TTS_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
 
+const LANGUAGE_META: Record<string, { ttsLang: string; promptName: string }> = {
+  'en-US': { ttsLang: 'en-US', promptName: 'English (US)' },
+  'en-IN': { ttsLang: 'en-IN', promptName: 'English (India)' },
+  'en-GB': { ttsLang: 'en-GB', promptName: 'English (UK)' },
+  'hi-IN': { ttsLang: 'hi-IN', promptName: 'Hindi' },
+  hinglish: {
+    ttsLang: 'en-IN',
+    promptName: 'natural Hinglish (a casual mix of Hindi written in Latin script and English)',
+  },
+  'es-ES': { ttsLang: 'es-ES', promptName: 'Spanish' },
+  'fr-FR': { ttsLang: 'fr-FR', promptName: 'French' },
+  'de-DE': { ttsLang: 'de-DE', promptName: 'German' },
+  'ja-JP': { ttsLang: 'ja-JP', promptName: 'Japanese' },
+  'ko-KR': { ttsLang: 'ko-KR', promptName: 'Korean' },
+  'pt-BR': { ttsLang: 'pt-BR', promptName: 'Portuguese' },
+  'ar-SA': { ttsLang: 'ar-SA', promptName: 'Arabic' },
+  'zh-CN': { ttsLang: 'zh-CN', promptName: 'Mandarin Chinese' },
+};
+
+const HUMOR_META: Record<string, { prompt: string; ttsStyle: string }> = {
+  classic: {
+    prompt: 'Keep your tone calm, composed, articulate, and warmly professional.',
+    ttsStyle: 'Calm, articulate, concise executive assistant',
+  },
+  witty: {
+    prompt:
+      'Use crisp, dry, clever wit and understated charm while staying concise and genuinely helpful.',
+    ttsStyle: 'Witty, charming, slightly dry yet warm and articulate assistant',
+  },
+  sarcastic: {
+    prompt:
+      'Use light, playful, deadpan sarcasm and friendly teasing, while staying accurate, loyal, and genuinely helpful.',
+    ttsStyle: 'Playfully sarcastic, dry deadpan delivery, crisp and engaging',
+  },
+  playful: {
+    prompt:
+      'Use a warm, upbeat, humorous tone with quick lighthearted jokes and friendly banter while staying concise.',
+    ttsStyle: 'Warm, upbeat, cheerful, playful and expressive assistant',
+  },
+};
+
+const GOODBYE_REGEX =
+  /\b(?:good\s?bye[\s,]+jarvis|jarvis[\s,]+good\s?bye|bye[\s,]+jarvis|jarvis[\s,]+bye)\b|गुड\s*बाय\s*जार्विस|जार्विस\s*गुड\s*बाय|अलविदा\s*जार्विस|जार्विस\s*अलविदा/i;
+
+function buildVoicePersonaDirectives(prefs?: {
+  language?: unknown;
+  humorStyle?: unknown;
+  customVoiceStyle?: unknown;
+}) {
+  const rawLang = typeof prefs?.language === 'string' ? prefs.language.trim() : 'en-US';
+  const langInfo = LANGUAGE_META[rawLang] ?? LANGUAGE_META['en-US'];
+
+  const rawHumor = typeof prefs?.humorStyle === 'string' ? prefs.humorStyle.trim() : 'witty';
+  const humorInfo = HUMOR_META[rawHumor] ?? HUMOR_META.witty;
+
+  const customStyle =
+    typeof prefs?.customVoiceStyle === 'string'
+      ? prefs.customVoiceStyle.replace(/[\r\n]+/g, ' ').trim().slice(0, 240)
+      : '';
+
+  const languagePrompt = `LANGUAGE RULE: Always respond and speak in ${langInfo.promptName}, unless the user explicitly asks you to write or translate in another language.`;
+  const personalityPrompt = customStyle
+    ? `PERSONALITY & HUMOR: ${humorInfo.prompt} Custom user voice/humor instruction: "${customStyle}".`
+    : `PERSONALITY & HUMOR: ${humorInfo.prompt}`;
+  const ttsStyle = customStyle
+    ? `${humorInfo.ttsStyle}. Delivery note: ${customStyle}`.slice(0, 280)
+    : humorInfo.ttsStyle;
+
+  return {
+    languagePrompt,
+    personalityPrompt,
+    ttsLanguage: langInfo.ttsLang,
+    ttsStyle,
+    languageName: langInfo.promptName,
+  };
+}
+
 const LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'add_task',
@@ -255,7 +332,8 @@ const LIVE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   },
   {
     name: 'end_live_session',
-    description: 'Call this immediately when the user says "Goodbye Jarvis" or asks to end the live voice conversation.',
+    description:
+      'Call this immediately when the user says "Jarvis goodbye", "Goodbye Jarvis", or asks to end or stop the live voice conversation in any language.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -629,21 +707,30 @@ app.post('/api/jarvis/chat', async (req, res) => {
       return;
     }
 
-    const { message, history = [], workspaceContext } = req.body ?? {};
+    const { message, history = [], workspaceContext, voicePrefs } = req.body ?? {};
     if (typeof message !== 'string' || !message.trim()) {
       res.status(400).json({ error: 'Message text is required.' });
       return;
     }
 
+    const persona =
+      voicePrefs && typeof voicePrefs === 'object'
+        ? buildVoicePersonaDirectives(voicePrefs as Record<string, unknown>)
+        : null;
+
     const systemInstruction = [
-      'You are J.A.R.V.I.S., a calm, concise, high-precision executive AI command center and creator operations assistant.',
+      'You are J.A.R.V.I.S., an intelligent executive AI command center and creator operations assistant.',
+      persona?.languagePrompt ?? '',
+      persona?.personalityPrompt ?? '',
       'Respond in crisp, natural sentences (2-4 sentences max unless showing a short summary). Never use markdown code blocks or robotic prefixes.',
       'EMAIL RULE: Whenever the user asks you to write, compose, draft, or reply to an email, call compose_gmail_draft so the email is saved inside their Gmail Drafts and opened for explicit review. NEVER pretend an email has been sent; clearly state that the draft is saved inside Gmail and waiting for their confirmation to send.',
       'CREATOR & WORK RULE: Whenever the user asks for help with Instagram (Reels, Carousels, Posts, captions, hooks, hashtags), YouTube (videos, Shorts, titles, scripts, descriptions, tags), or any general work project/deliverable, call create_work_item with complete, high-craft content so it saves to their Creator & Work Hub.',
       'WEBSITE BUILDER RULE: Whenever the user asks to build, generate, or create a website, landing page, or portfolio, call build_website with a detailed prompt and short title. Whenever the user asks to edit, change, restyle, update copy/colors, or add sections to their open website, call edit_website with their exact instruction.',
       'You can also add/complete/defer tasks, toggle Focus Shield, start a focus timer, switch Daily Briefing tabs, or open a meeting brief.',
       `Current Workstation State:\n${JSON.stringify(workspaceContext ?? {}, null, 2)}`,
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
     const actions: Array<{ name: string; args: Record<string, unknown> }> = [];
     let finalReply = '';
@@ -900,13 +987,24 @@ app.post('/api/jarvis/tts', async (req, res) => {
       return;
     }
 
-    const { text, voice = 'Kore' } = req.body ?? {};
+    const {
+      text,
+      voice = 'Kore',
+      language,
+      humorStyle,
+      customVoiceStyle,
+    } = req.body ?? {};
     if (typeof text !== 'string' || !text.trim()) {
       res.status(400).json({ error: 'Text is required for speech synthesis.' });
       return;
     }
 
     const chosenVoice = ALLOWED_TTS_VOICES.has(voice) ? voice : 'Kore';
+    const persona = buildVoicePersonaDirectives({
+      language,
+      humorStyle,
+      customVoiceStyle,
+    });
 
     if (geminiKey && aiConfig.provider === 'gemini') {
       const audioAi = getAudioAiClient(geminiKey);
@@ -919,7 +1017,7 @@ app.post('/api/jarvis/tts', async (req, res) => {
             annotations: [
               {
                 type: 'speech_metadata',
-                style: 'Calm, articulate, concise executive assistant',
+                style: persona.ttsStyle,
               },
             ],
           },
@@ -928,7 +1026,7 @@ app.post('/api/jarvis/tts', async (req, res) => {
         generation_config: {
           speech_config: [
             {
-              language: 'en-US',
+              language: persona.ttsLanguage,
               voice: chosenVoice,
             },
           ],
@@ -2013,6 +2111,7 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
     let session: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
     let isClosing = false;
     let farewellTriggered = false;
+    let inputTurnBuffer = '';
 
     const safeSend = (payload: Record<string, unknown>) => {
       if (clientWs.readyState === clientWs.OPEN) {
@@ -2040,6 +2139,12 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
           type?: string;
           data?: string;
           voiceName?: string;
+          language?: string;
+          humorStyle?: string;
+          customVoiceStyle?: string;
+          customGreeting?: string;
+          greetOnStart?: boolean;
+          userName?: string;
           watchScreen?: boolean;
           workspaceContext?: Record<string, unknown>;
         };
@@ -2059,10 +2164,14 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
             ? msg.voiceName
             : 'Kore';
           const watchScreen = Boolean(msg.watchScreen);
+          const persona = buildVoicePersonaDirectives(msg);
+          inputTurnBuffer = '';
 
           const client = getLiveAiClient(apiKey);
           const systemInstruction = [
-            'You are J.A.R.V.I.S., a calm, concise, intelligent real-time voice executive and creator assistant.',
+            'You are J.A.R.V.I.S., an intelligent real-time voice executive and creator assistant.',
+            persona.languagePrompt,
+            persona.personalityPrompt,
             'Speak naturally in 1 to 3 crisp sentences. Avoid markdown or lists when speaking.',
             'EMAIL RULE: When the user asks to write or reply to an email, call compose_gmail_draft so the draft is saved inside Gmail for their review. Never send emails automatically—tell them it is saved in Gmail Drafts waiting for their confirmation.',
             'CREATOR & WORK RULE: When the user asks to plan or write content for Instagram, YouTube, or any general work project, call create_work_item so it is saved in their Creator & Work Hub.',
@@ -2076,7 +2185,7 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
                   'Do not re-report the exact same mistake repeatedly unless the user asks about it.',
                 ].join(' ')
               : '',
-            'If the user says "Goodbye Jarvis" or asks to stop/end the conversation, say a brief friendly sign-off like "Standing by whenever you need me." and call end_live_session.',
+            'If the user says "Jarvis goodbye", "Goodbye Jarvis", or asks to stop/end the conversation in any language, give a brief in-character sign-off confirming you are shutting off the microphone until they turn you back on, and immediately call end_live_session.',
             `Current Workstation State:\n${JSON.stringify(msg.workspaceContext ?? {})}`,
           ]
             .filter(Boolean)
@@ -2105,12 +2214,14 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
                 if (content?.inputTranscription?.text) {
                   const text = content.inputTranscription.text;
                   safeSend({ type: 'inputTranscript', text });
-                  if (/\bgood\s?bye[\s,]+jarvis\b/i.test(text) && !farewellTriggered) {
+                  inputTurnBuffer = `${inputTurnBuffer}${text}`.slice(-200);
+                  if (GOODBYE_REGEX.test(inputTurnBuffer) && !farewellTriggered) {
                     farewellTriggered = true;
                     safeSend({ type: 'farewell' });
                   }
                 }
                 if (content?.outputTranscription?.text) {
+                  inputTurnBuffer = '';
                   safeSend({
                     type: 'outputTranscript',
                     text: content.outputTranscription.text,
@@ -2125,6 +2236,7 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
                   safeSend({ type: 'interrupted' });
                 }
                 if (content?.turnComplete) {
+                  inputTurnBuffer = '';
                   safeSend({ type: 'turnComplete' });
                 }
 
@@ -2178,7 +2290,26 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
           });
 
           safeSend({ type: 'ready' });
-        } else if (msg.type === 'audio' && msg.data && session) {
+
+          if (msg.greetOnStart && !watchScreen && session) {
+            const cleanGreeting =
+              typeof msg.customGreeting === 'string'
+                ? msg.customGreeting.replace(/[\r\n]+/g, ' ').trim().slice(0, 160)
+                : '';
+            const cleanUserName =
+              typeof msg.userName === 'string'
+                ? msg.userName.replace(/[\r\n]+/g, ' ').trim().slice(0, 60)
+                : '';
+            const greetingPrompt = cleanGreeting
+              ? `The user just woke you up by saying "Wake up Jarvis". Greet them right now in your configured humor tone using this line naturally (in ${persona.languageName}): "${cleanGreeting}"`
+              : `The user${cleanUserName ? ` (${cleanUserName})` : ''} just woke you up by saying "Wake up Jarvis". Greet them immediately in 1 crisp sentence matching your configured humor/personality and language (${persona.languageName}), and ask what they would like to work on.`;
+            try {
+              session.sendRealtimeInput({ text: greetingPrompt });
+            } catch {
+              // ignore greeting trigger errors
+            }
+          }
+        } else if (msg.type === 'audio' && msg.data && session && !farewellTriggered) {
           session.sendRealtimeInput({
             audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
           });
@@ -2206,27 +2337,29 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
 async function startServer() {
   let server: http.Server | https.Server;
   let protocolLabel = 'http';
+  const useHttps =
+    process.env.ENABLE_HTTPS === 'true' && !process.env.K_SERVICE;
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
-    const { getCertificate } = await import('@vitejs/plugin-basic-ssl');
-    const certPem = await getCertificate(
-      path.resolve(__dirname, 'node_modules/.vite/basic-ssl')
-    );
-    const httpsServer = https.createServer(
-      { key: certPem, cert: certPem },
-      app
-    );
+    if (useHttps) {
+      const { getCertificate } = await import('@vitejs/plugin-basic-ssl');
+      const certPem = await getCertificate(
+        path.resolve(__dirname, 'node_modules/.vite/basic-ssl')
+      );
+      server = https.createServer({ key: certPem, cert: certPem }, app);
+      protocolLabel = 'https';
+    } else {
+      server = http.createServer(app);
+    }
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpsServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server },
       },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-    server = httpsServer;
-    protocolLabel = 'https';
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
