@@ -1,9 +1,12 @@
 {
-  "projectId": "jarvis-local-94406",
-  "appId": "1:736319924174:web:bffdd81ee391b5e3bfad9f",
-  "apiKey": "AIzaSyBUtGtTlVATTdEeUv1XgihDvFkTKCA3NIg",
-  "authDomain": "jarvis-local-94406.firebaseapp.com",
-  "storageBucket": "jarvis-local-94406.firebasestorage.app",
-  "messagingSenderId": "736319924174",
-  "measurementId": "G-VRE4RFCW3B"
+  "projectId": "gen-lang-client-0680686478",
+  "appId": "1:1088416627895:web:0187ef3f58b439658ba132",
+  "apiKey": "AIzaSyAmdL0WFzsryGdrVovluwmhcNy0b3y8UvY",
+  "authDomain": "gen-lang-client-0680686478.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-cf7d9270-04fb-4899-b614-8e31f5307504",
+  "storageBucket": "gen-lang-client-0680686478.firebasestorage.app",
+  "messagingSenderId": "1088416627895",
+  "measurementId": "",
+  "oAuthClientId": "1088416627895-3b9sgc2i86cpp7jre8dji7pfdnjfesee.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }

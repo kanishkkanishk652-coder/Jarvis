@@ -54,6 +54,7 @@ service cloud.firestore {
           'humorStyle',
           'customVoiceStyle',
           'customGreeting',
+          'memoryLearningPaused',
           'updatedAt'
         ])
         && data.uid is string
@@ -93,6 +94,7 @@ service cloud.firestore {
           data.customGreeting is string
           && data.customGreeting.size() <= 160
         ))
+        && (!('memoryLearningPaused' in data) || data.memoryLearningPaused is bool)
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -215,6 +217,139 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidMemory(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'category',
+          'content',
+          'pinned',
+          'source',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'category',
+          'content',
+          'pinned',
+          'source',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.category is string
+        && data.category in ['name', 'preference', 'routine', 'project', 'tone', 'correction', 'general']
+        && data.content is string
+        && data.content.size() >= 1
+        && data.content.size() <= 320
+        && data.pinned is bool
+        && data.source is string
+        && data.source in ['auto', 'manual', 'task']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidWorkflowStep(step) {
+      return step is map
+        && step.keys().hasAll(['id', 'action', 'targetLabel'])
+        && step.keys().hasOnly([
+          'id',
+          'action',
+          'targetLabel',
+          'x',
+          'y',
+          'toX',
+          'toY',
+          'text',
+          'pressEnter',
+          'key',
+          'keys',
+          'deltaX',
+          'deltaY',
+          'delayMs',
+          'waitMs',
+          'reason',
+          'checkpointHint',
+          'requiresConfirmation',
+          'safetyReason',
+          'hasLocalCheckpoint'
+        ])
+        && step.id is string
+        && step.id.size() >= 1
+        && step.id.size() <= 80
+        && step.action is string
+        && step.action in ['click', 'double_click', 'right_click', 'move', 'drag', 'type_text', 'press_key', 'hotkey', 'scroll', 'wait']
+        && step.targetLabel is string
+        && step.targetLabel.size() <= 120
+        && (!('x' in step) || (step.x is number && step.x >= 0 && step.x <= 1000))
+        && (!('y' in step) || (step.y is number && step.y >= 0 && step.y <= 1000))
+        && (!('toX' in step) || (step.toX is number && step.toX >= 0 && step.toX <= 1000))
+        && (!('toY' in step) || (step.toY is number && step.toY >= 0 && step.toY <= 1000))
+        && (!('text' in step) || (step.text is string && step.text.size() <= 1000))
+        && (!('pressEnter' in step) || step.pressEnter is bool)
+        && (!('key' in step) || (step.key is string && step.key.size() <= 24))
+        && (!('keys' in step) || (
+          step.keys is list
+          && step.keys.size() <= 4
+          && (step.keys.size() == 0 || step.keys[0] is string)
+        ))
+        && (!('deltaX' in step) || (step.deltaX is number && step.deltaX >= -2000 && step.deltaX <= 2000))
+        && (!('deltaY' in step) || (step.deltaY is number && step.deltaY >= -2000 && step.deltaY <= 2000))
+        && (!('delayMs' in step) || (step.delayMs is number && step.delayMs >= 0 && step.delayMs <= 15000))
+        && (!('waitMs' in step) || (step.waitMs is number && step.waitMs >= 0 && step.waitMs <= 10000))
+        && (!('reason' in step) || (step.reason is string && step.reason.size() <= 320))
+        && (!('checkpointHint' in step) || (step.checkpointHint is string && step.checkpointHint.size() <= 220))
+        && (!('requiresConfirmation' in step) || step.requiresConfirmation is bool)
+        && (!('safetyReason' in step) || (step.safetyReason is string && step.safetyReason.size() <= 200))
+        && (!('hasLocalCheckpoint' in step) || step.hasLocalCheckpoint is bool);
+    }
+
+    function isValidWorkflow(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'description',
+          'steps',
+          'checkpointCount',
+          'runCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'description',
+          'steps',
+          'checkpointCount',
+          'runCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.description is string
+        && data.description.size() <= 600
+        && data.steps is list
+        && data.steps.size() >= 1
+        && data.steps.size() <= 40
+        && isValidWorkflowStep(data.steps[0])
+        && isValidWorkflowStep(data.steps[data.steps.size() - 1])
+        && data.checkpointCount is number
+        && data.checkpointCount >= 0
+        && data.checkpointCount <= 10
+        && data.runCount is number
+        && data.runCount >= 0
+        && data.runCount <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow create: if isValidId(userId)
@@ -238,6 +373,7 @@ service cloud.firestore {
           'humorStyle',
           'customVoiceStyle',
           'customGreeting',
+          'memoryLearningPaused',
           'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isOwner(userId);
@@ -317,6 +453,55 @@ service cloud.firestore {
             'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(siteId) && isOwner(userId);
+      }
+
+      match /memories/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidMemory(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(memoryId)
+          && isOwner(userId)
+          && isValidMemory(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'category',
+            'content',
+            'pinned',
+            'source',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+      }
+
+      match /workflows/{workflowId} {
+        allow get: if isValidId(userId) && isValidId(workflowId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(workflowId)
+          && isOwner(userId)
+          && isValidWorkflow(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(workflowId)
+          && isOwner(userId)
+          && isValidWorkflow(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'description',
+            'steps',
+            'checkpointCount',
+            'runCount',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(workflowId) && isOwner(userId);
       }
     }
   }

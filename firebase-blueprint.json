@@ -67,6 +67,7 @@
           "type": "string",
           "maxLength": 160
         },
+        "memoryLearningPaused": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -224,6 +225,70 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "title", "prompt", "html", "createdAt", "updatedAt"]
+    },
+    "UserMemory": {
+      "title": "UserMemory",
+      "description": "Persistent long-term personalization fact remembered about the user (never stores secrets or credentials).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["name", "preference", "routine", "project", "tone", "correction", "general"],
+          "maxLength": 24
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        },
+        "pinned": { "type": "boolean" },
+        "source": {
+          "type": "string",
+          "enum": ["auto", "manual", "task"],
+          "maxLength": 16
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "category", "content", "pinned", "source", "createdAt", "updatedAt"]
+    },
+    "SavedWorkflow": {
+      "title": "SavedWorkflow",
+      "description": "Reusable recorded Desktop Hands workflow with structured steps and text checkpoint hints (optional JPEG thumbnails are stored locally in IndexedDB, never in Firestore).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 40
+        },
+        "checkpointCount": { "type": "number" },
+        "runCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "description", "steps", "checkpointCount", "runCount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -246,6 +311,14 @@
     "/users/{userId}/websites/{siteId}": {
       "schema": { "$ref": "#/entities/BuiltWebsite" },
       "description": "Per-user synced websites built and edited by voice."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/UserMemory" },
+      "description": "Per-user synced long-term personalization memories."
+    },
+    "/users/{userId}/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/SavedWorkflow" },
+      "description": "Per-user synced recorded Desktop Hands workflows."
     }
   }
 }

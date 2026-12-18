@@ -2,7 +2,9 @@ import { INITIAL_VOICE_CONFIG } from '../data/initialWorkspace';
 import type {
   BuiltWebsite,
   ChatMessage,
+  SavedWorkflow,
   TaskItem,
+  UserMemory,
   VoiceGestureConfig,
   WorkItem,
 } from '../types/jarvis';
@@ -16,11 +18,14 @@ export interface AppUser {
 
 export interface LocalDevWorkspaceState {
   focusShield: boolean;
+  memoryLearningPaused: boolean;
   voiceConfig: VoiceGestureConfig;
   tasks: TaskItem[];
   messages: ChatMessage[];
   workItems: WorkItem[];
   websites: BuiltWebsite[];
+  memories: UserMemory[];
+  workflows: SavedWorkflow[];
 }
 
 const LOCAL_DEV_STORAGE_KEY = 'jarvis_offline_local_workspace_v1';
@@ -43,11 +48,14 @@ export function isLocalDevAvailable(): boolean {
 export function loadLocalDevWorkspace(): LocalDevWorkspaceState {
   const fallback: LocalDevWorkspaceState = {
     focusShield: true,
+    memoryLearningPaused: false,
     voiceConfig: INITIAL_VOICE_CONFIG,
     tasks: [],
     messages: [],
     workItems: [],
     websites: [],
+    memories: [],
+    workflows: [],
   };
 
   if (typeof window === 'undefined') return fallback;
@@ -59,6 +67,10 @@ export function loadLocalDevWorkspace(): LocalDevWorkspaceState {
     return {
       focusShield:
         typeof parsed.focusShield === 'boolean' ? parsed.focusShield : true,
+      memoryLearningPaused:
+        typeof parsed.memoryLearningPaused === 'boolean'
+          ? parsed.memoryLearningPaused
+          : false,
       voiceConfig: parsed.voiceConfig
         ? {
             ...INITIAL_VOICE_CONFIG,
@@ -73,6 +85,8 @@ export function loadLocalDevWorkspace(): LocalDevWorkspaceState {
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
       workItems: Array.isArray(parsed.workItems) ? parsed.workItems : [],
       websites: Array.isArray(parsed.websites) ? parsed.websites : [],
+      memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+      workflows: Array.isArray(parsed.workflows) ? parsed.workflows : [],
     };
   } catch {
     return fallback;

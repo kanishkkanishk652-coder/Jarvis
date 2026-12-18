@@ -8,6 +8,9 @@ interface LeftNavRailProps {
   userName: string;
   userEmail: string;
   isLocalDev?: boolean;
+  memoryCount: number;
+  memoryLearningPaused: boolean;
+  onOpenMemory: () => void;
   onSignOut: () => void;
 }
 
@@ -33,6 +36,9 @@ export function LeftNavRail({
   userName,
   userEmail,
   isLocalDev = false,
+  memoryCount,
+  memoryLearningPaused,
+  onOpenMemory,
   onSignOut,
 }: LeftNavRailProps) {
   const initials = userName
@@ -119,6 +125,31 @@ export function LeftNavRail({
             );
           })}
         </nav>
+
+        <div className="pt-3 -mt-4 border-t border-outline-variant/60">
+          <button
+            type="button"
+            onClick={onOpenMemory}
+            title={`Memory (${memoryCount} saved${memoryLearningPaused ? ', paused' : ''})`}
+            aria-label={`Open Memory Manager (${memoryCount} saved${memoryLearningPaused ? ', learning paused' : ''})`}
+            className="w-full flex items-center justify-between gap-2 px-2 py-2 rounded-md text-left text-on-surface-variant border border-transparent hover:bg-surface-container-low hover:text-on-surface transition-colors duration-100 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <span
+                className="material-symbols-outlined text-[20px] shrink-0 text-tertiary"
+                aria-hidden="true"
+              >
+                psychology
+              </span>
+              <span className="hidden lg:inline font-label text-[13px] leading-[18px] tracking-[0.25px] font-semibold">
+                Memory
+              </span>
+            </span>
+            <span className="hidden lg:inline font-mono text-[11px] leading-[16px] text-on-surface-variant tabular-nums">
+              {memoryLearningPaused ? 'Paused' : memoryCount}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Bottom Controls & User */}

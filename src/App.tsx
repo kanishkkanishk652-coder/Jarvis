@@ -16,6 +16,7 @@ import { CreatorWorkHubCard } from './components/CreatorWorkHubCard';
 import { DailyBriefingCard } from './components/DailyBriefingCard';
 import { DesktopHandsPanel } from './components/DesktopHandsPanel';
 import { LeftNavRail } from './components/LeftNavRail';
+import { MemoryManagerDrawer } from './components/MemoryManagerDrawer';
 import { NeuralCorePanel } from './components/NeuralCorePanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ScreenGuardCard } from './components/ScreenGuardCard';
@@ -55,7 +56,26 @@ import {
   MOCK_LOCAL_USER,
   saveLocalDevWorkspace,
 } from './lib/localDev';
+import {
+  cleanWorkflowStepForStorage,
+  containsPromptInjection,
+  containsSensitiveSecret,
+  findMatchingWorkflow,
+  formatMemoriesForPrompt,
+  normalizeMemoryKey,
+  readCachedMemories,
+  readCachedMemoryPaused,
+  readCachedWorkflows,
+  sanitizeMemoryCategory,
+  sanitizeMemoryContent,
+  sanitizeMemorySource,
+  shouldExtractMemoryFromText,
+  writeCachedMemories,
+  writeCachedMemoryPaused,
+  writeCachedWorkflows,
+} from './lib/memory';
 import { useJarvisLive, type LiveVoiceStatus } from './lib/useJarvisLive';
+import { deleteWorkflowCheckpoints } from './lib/workflowCheckpoints';
 import type {
   AssistantPersonaId,
   BriefingTab,
@@ -66,14 +86,20 @@ import type {
   EmailDraftPayload,
   GmailDraftItem,
   HumorStyle,
+  IncomingWorkflowRun,
   JarvisAction,
   JarvisLanguageCode,
+  MemoryCategory,
+  MemorySource,
   NavSection,
   NotificationItem,
+  SavedWorkflow,
   ScheduleItem,
   TaskFilter,
   TaskItem,
+  UserMemory,
   VoiceGestureConfig,
+  WorkflowStep,
   WorkItem,
   WorkPlatform,
   WorkStatus,
@@ -191,8 +217,18 @@ export default function App() {
     goal: string;
     nonce: number;
   } | null>(null);
+  const [desktopHandsWorkflow, setDesktopHandsWorkflow] =
+    useState<IncomingWorkflowRun | null>(null);
   const [handsSetupNonce, setHandsSetupNonce] = useState(0);
   const [handsExpandNonce, setHandsExpandNonce] = useState(0);
+
+  // Persistent Long-Term Memory & Saved Workflows
+  const [memories, setMemories] = useState<UserMemory[]>([]);
+  const [memoryLearningPaused, setMemoryLearningPaused] = useState(false);
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
+  const [extractingMemories, setExtractingMemories] = useState(false);
+  const [memoryExtractStatus, setMemoryExtractStatus] = useState<string | null>(null);
+  const [workflows, setWorkflows] = useState<SavedWorkflow[]>([]);
 
   // Voice Website Builder State
   const [websites, setWebsites] = useState<BuiltWebsite[]>([]);
@@ -235,6 +271,7 @@ export default function App() {
   const websiteUndoMapRef = useRef(websiteUndoMap);
   websiteUndoMapRef.current = websiteUndoMap;
   const liveStatusRef = useRef<LiveVoiceStatus>('idle');
+  const lastDesktopTaskRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
   const scheduleRef = useRef(schedule);
   scheduleRef.current = schedule;
   const commsRef = useRef(comms);
@@ -247,6 +284,24 @@ export default function App() {
   accessTokenRef.current = accessToken;
   const userRef = useRef(user);
   userRef.current = user;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const memoriesRef = useRef(memories);
+  memoriesRef.current = memories;
+  const memoryLearningPausedRef = useRef(memoryLearningPaused);
+  memoryLearningPausedRef.current = memoryLearningPaused;
+  const workflowsRef = useRef(workflows);
+  workflowsRef.current = workflows;
+  const lastMemoryExtractAtRef = useRef(0);
+  const substantiveTurnCountRef = useRef(0);
+  const extractMemoriesRef = useRef<
+    (opts: {
+      manual?: boolean;
+      source: MemorySource;
+      exchanges?: Array<{ role: string; text: string }>;
+      taskSummary?: { goal: string; outcome: string; stepsSummary?: string[] };
+    }) => Promise<void>
+  >(async () => {});
 
   // Auth listener
   useEffect(() => {
@@ -435,6 +490,14 @@ export default function App() {
   useEffect(() => {
     if (needsAuth || !uid || isLocalDevUser) return;
 
+    // Seed from local cache for instant availability while Firestore connects
+    const cachedMemories = readCachedMemories(uid);
+    const cachedWorkflows = readCachedWorkflows(uid);
+    const cachedPaused = readCachedMemoryPaused(uid);
+    if (cachedMemories.length > 0) setMemories(cachedMemories);
+    if (cachedWorkflows.length > 0) setWorkflows(cachedWorkflows);
+    setMemoryLearningPaused(cachedPaused);
+
     const settingsRef = doc(db, 'users', uid);
     const unsubSettings = onSnapshot(
       settingsRef,
@@ -443,6 +506,10 @@ export default function App() {
           hasSettingsDocRef.current = true;
           const d = snap.data();
           if (typeof d.focusShield === 'boolean') setFocusShield(d.focusShield);
+          if (typeof d.memoryLearningPaused === 'boolean') {
+            setMemoryLearningPaused(d.memoryLearningPaused);
+            writeCachedMemoryPaused(uid, d.memoryLearningPaused);
+          }
           setVoiceConfig((prev) => ({
             ...prev,
             captureMode: d.captureMode ?? prev.captureMode,
@@ -620,12 +687,76 @@ export default function App() {
       }
     );
 
+    const memoriesQuery = query(
+      collection(db, 'users', uid, 'memories'),
+      orderBy('updatedAt', 'desc'),
+      limit(100)
+    );
+    const unsubMemories = onSnapshot(
+      memoriesQuery,
+      (snap) => {
+        const syncedMemories: UserMemory[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            const ts = data.updatedAt as { toMillis?: () => number } | undefined;
+            return {
+              id: d.id,
+              category: sanitizeMemoryCategory(data.category),
+              content: sanitizeMemoryContent(data.content),
+              pinned: Boolean(data.pinned),
+              source: sanitizeMemorySource(data.source),
+              updatedAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
+            };
+          })
+          .filter((m) => m.content.length > 0);
+        setMemories(syncedMemories);
+        writeCachedMemories(uid, syncedMemories);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/memories`);
+      }
+    );
+
+    const workflowsQuery = query(
+      collection(db, 'users', uid, 'workflows'),
+      orderBy('updatedAt', 'desc'),
+      limit(50)
+    );
+    const unsubWorkflows = onSnapshot(
+      workflowsQuery,
+      (snap) => {
+        const syncedWorkflows: SavedWorkflow[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            const ts = data.updatedAt as { toMillis?: () => number } | undefined;
+            const rawSteps = Array.isArray(data.steps) ? (data.steps as Partial<WorkflowStep>[]) : [];
+            return {
+              id: d.id,
+              name: String(data.name ?? 'Untitled Workflow').slice(0, 100),
+              description: String(data.description ?? '').slice(0, 600),
+              steps: rawSteps.slice(0, 40).map((s, i) => cleanWorkflowStepForStorage(s, i)),
+              checkpointCount: Math.max(0, Math.min(10, Number(data.checkpointCount) || 0)),
+              runCount: Math.max(0, Math.min(1000000, Number(data.runCount) || 0)),
+              updatedAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
+            };
+          })
+          .filter((w) => w.steps.length > 0);
+        setWorkflows(syncedWorkflows);
+        writeCachedWorkflows(uid, syncedWorkflows);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${uid}/workflows`);
+      }
+    );
+
     return () => {
       unsubSettings();
       unsubTasks();
       unsubMessages();
       unsubWorkItems();
       unsubWebsites();
+      unsubMemories();
+      unsubWorkflows();
     };
   }, [needsAuth, uid, isLocalDevUser]);
 
@@ -634,21 +765,27 @@ export default function App() {
     if (needsAuth || !isLocalDevUser) return;
     saveLocalDevWorkspace({
       focusShield,
+      memoryLearningPaused,
       voiceConfig,
       tasks,
       messages,
       workItems,
       websites,
+      memories,
+      workflows,
     });
   }, [
     needsAuth,
     isLocalDevUser,
     focusShield,
+    memoryLearningPaused,
     voiceConfig,
     tasks,
     messages,
     workItems,
     websites,
+    memories,
+    workflows,
   ]);
 
   // Countdown timer tick
@@ -679,7 +816,11 @@ export default function App() {
 
   // Persist user settings cleanly to Firestore
   const persistSettings = useCallback(
-    async (nextFocusShield: boolean, nextVoiceConfig: VoiceGestureConfig) => {
+    async (
+      nextFocusShield: boolean,
+      nextVoiceConfig: VoiceGestureConfig,
+      nextMemoryPaused = memoryLearningPausedRef.current
+    ) => {
       if (sliderSaveTimeoutRef.current) {
         clearTimeout(sliderSaveTimeoutRef.current);
         sliderSaveTimeoutRef.current = null;
@@ -711,6 +852,7 @@ export default function App() {
         humorStyle: safeHumorStyle,
         customVoiceStyle: (nextVoiceConfig.customVoiceStyle || '').slice(0, 240),
         customGreeting: (nextVoiceConfig.customGreeting || '').slice(0, 160),
+        memoryLearningPaused: Boolean(nextMemoryPaused),
         updatedAt: serverTimestamp(),
       };
       try {
@@ -820,6 +962,12 @@ export default function App() {
           t.id === id ? { ...t, status: nextStatus, tag: nextTag } : t
         )
       );
+      if (nextDone) {
+        void extractMemoriesRef.current({
+          source: 'task',
+          taskSummary: { goal: target.title, outcome: 'Completed task' },
+        });
+      }
       return;
     }
 
@@ -829,6 +977,12 @@ export default function App() {
         tag: nextTag,
         updatedAt: serverTimestamp(),
       });
+      if (nextDone) {
+        void extractMemoriesRef.current({
+          source: 'task',
+          taskSummary: { goal: target.title, outcome: 'Completed task' },
+        });
+      }
     } catch (error) {
       handleFirestoreError(
         error,
@@ -1451,6 +1605,441 @@ export default function App() {
     }
   }, []);
 
+  // Persistent Long-Term Memory handlers
+  const handleAddMemory = useCallback(
+    async (
+      rawCategory: MemoryCategory,
+      rawContent: string,
+      pinned = false,
+      source: MemorySource = 'manual'
+    ): Promise<string | null> => {
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
+      if (!currentUid) return 'Sign in first to save memories.';
+      const content = sanitizeMemoryContent(rawContent);
+      if (!content) return 'Enter a short fact to save.';
+      if (containsSensitiveSecret(content)) {
+        return 'Passwords, OTPs, card numbers, and API keys cannot be saved to memory.';
+      }
+      if (containsPromptInjection(content)) {
+        return 'That text looks like a safety override and cannot be saved to memory.';
+      }
+      const key = normalizeMemoryKey(content);
+      if (memoriesRef.current.some((m) => normalizeMemoryKey(m.content) === key)) {
+        return 'That memory is already saved.';
+      }
+      const category = sanitizeMemoryCategory(rawCategory);
+      const id = makeDocId('mem');
+      const nowMs = Date.now();
+      const entry: UserMemory = {
+        id,
+        category,
+        content,
+        pinned: Boolean(pinned),
+        source: sanitizeMemorySource(source),
+        updatedAtMs: nowMs,
+      };
+      if (currentUser.isLocalDev) {
+        setMemories((prev) => [entry, ...prev].slice(0, 100));
+        return null;
+      }
+      try {
+        await setDoc(doc(db, 'users', currentUid, 'memories', id), {
+          ownerId: currentUid,
+          category: entry.category,
+          content: entry.content,
+          pinned: entry.pinned,
+          source: entry.source,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return null;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `users/${currentUid}/memories/${id}`);
+        return 'Could not save memory right now.';
+      }
+    },
+    []
+  );
+
+  const handleUpdateMemory = useCallback(
+    async (
+      id: string,
+      patch: Partial<Pick<UserMemory, 'category' | 'content' | 'pinned' | 'source'>>
+    ): Promise<string | null> => {
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
+      if (!currentUid) return 'Sign in first.';
+      const updatePayload: Record<string, unknown> = {};
+      const localPatch: Partial<UserMemory> = { updatedAtMs: Date.now() };
+      if (patch.category !== undefined) {
+        const cat = sanitizeMemoryCategory(patch.category);
+        updatePayload.category = cat;
+        localPatch.category = cat;
+      }
+      if (patch.content !== undefined) {
+        const content = sanitizeMemoryContent(patch.content);
+        if (!content) return 'Memory text cannot be empty.';
+        if (containsSensitiveSecret(content)) {
+          return 'Passwords, OTPs, card numbers, and API keys cannot be saved to memory.';
+        }
+        if (containsPromptInjection(content)) {
+          return 'That text looks like a safety override and cannot be saved to memory.';
+        }
+        updatePayload.content = content;
+        localPatch.content = content;
+      }
+      if (patch.pinned !== undefined) {
+        updatePayload.pinned = Boolean(patch.pinned);
+        localPatch.pinned = Boolean(patch.pinned);
+      }
+      if (patch.source !== undefined) {
+        const src = sanitizeMemorySource(patch.source);
+        updatePayload.source = src;
+        localPatch.source = src;
+      }
+      if (Object.keys(updatePayload).length === 0) return null;
+
+      if (currentUser.isLocalDev) {
+        setMemories((prev) => prev.map((m) => (m.id === id ? { ...m, ...localPatch } : m)));
+        return null;
+      }
+      try {
+        await updateDoc(doc(db, 'users', currentUid, 'memories', id), {
+          ...updatePayload,
+          updatedAt: serverTimestamp(),
+        });
+        return null;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${currentUid}/memories/${id}`);
+        return 'Could not update memory right now.';
+      }
+    },
+    []
+  );
+
+  const handleDeleteMemory = useCallback(async (id: string) => {
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
+    if (!currentUid) return;
+    if (currentUser.isLocalDev) {
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'users', currentUid, 'memories', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${currentUid}/memories/${id}`);
+    }
+  }, []);
+
+  const handleToggleMemoryLearning = useCallback(() => {
+    const next = !memoryLearningPausedRef.current;
+    memoryLearningPausedRef.current = next;
+    setMemoryLearningPaused(next);
+    const currentUser = userRef.current;
+    if (currentUser?.uid && !currentUser.isLocalDev) {
+      writeCachedMemoryPaused(currentUser.uid, next);
+      void persistSettings(focusShieldRef.current, voiceConfigRef.current, next);
+    }
+  }, [persistSettings]);
+
+  const handleExtractMemories = useCallback(
+    async (opts: {
+      manual?: boolean;
+      source: MemorySource;
+      exchanges?: Array<{ role: string; text: string }>;
+      taskSummary?: { goal: string; outcome: string; stepsSummary?: string[] };
+    }) => {
+      const currentUser = userRef.current;
+      if (!currentUser?.uid) return;
+      if (!opts.manual && memoryLearningPausedRef.current) return;
+      const now = Date.now();
+      if (!opts.manual && now - lastMemoryExtractAtRef.current < 20_000) return;
+
+      const exchanges =
+        opts.exchanges ??
+        messagesRef.current.slice(-10).map((m) => ({ role: m.role, text: m.text }));
+      if (exchanges.length === 0 && !opts.taskSummary?.goal) {
+        if (opts.manual) {
+          setMemoryExtractStatus('No recent chat messages to scan yet.');
+        }
+        return;
+      }
+
+      lastMemoryExtractAtRef.current = now;
+      if (opts.manual) {
+        setExtractingMemories(true);
+        setMemoryExtractStatus(null);
+      }
+
+      try {
+        const res = await fetch('/api/jarvis/memories/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            exchanges,
+            taskSummary: opts.taskSummary,
+            existingMemories: memoriesRef.current.slice(0, 60).map((m) => ({
+              id: m.id,
+              category: m.category,
+              content: m.content,
+            })),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          candidates?: Array<{ category: string; content: string; replacesId?: string }>;
+          error?: string;
+        };
+        if (!res.ok) {
+          if (opts.manual) {
+            setMemoryExtractStatus(data.error || `Could not scan chat (${res.status}).`);
+          }
+          return;
+        }
+        const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+        let savedCount = 0;
+        let updatedCount = 0;
+        for (const cand of candidates.slice(0, 5)) {
+          const cat = sanitizeMemoryCategory(cand.category);
+          const content = sanitizeMemoryContent(cand.content);
+          if (!content || containsSensitiveSecret(content) || containsPromptInjection(content)) {
+            continue;
+          }
+          if (
+            cand.replacesId &&
+            memoriesRef.current.some((m) => m.id === cand.replacesId)
+          ) {
+            const err = await handleUpdateMemory(cand.replacesId, {
+              category: cat,
+              content,
+              source: opts.source,
+            });
+            if (!err) updatedCount += 1;
+            continue;
+          }
+          const key = normalizeMemoryKey(content);
+          if (memoriesRef.current.some((m) => normalizeMemoryKey(m.content) === key)) {
+            continue;
+          }
+          const err = await handleAddMemory(cat, content, false, opts.source);
+          if (!err) savedCount += 1;
+        }
+        if (savedCount > 0 || updatedCount > 0) {
+          const parts: string[] = [];
+          if (savedCount > 0) parts.push(`${savedCount} saved`);
+          if (updatedCount > 0) parts.push(`${updatedCount} updated`);
+          const summary = parts.join(', ');
+          if (opts.manual) setMemoryExtractStatus(`Memory updated: ${summary}.`);
+          setNotifications((prev) => [
+            {
+              id: `mem-${Date.now()}`,
+              title: 'Memory updated',
+              detail: `${summary} from ${opts.source === 'task' ? 'completed task' : 'conversation'}.`,
+              time: formatNowTime(),
+              read: false,
+              tone: 'tertiary',
+            },
+            ...prev.slice(0, 6),
+          ]);
+        } else if (opts.manual) {
+          setMemoryExtractStatus('No new lasting facts found in recent chat.');
+        }
+      } catch (err) {
+        if (opts.manual) {
+          setMemoryExtractStatus(
+            err instanceof Error ? err.message : 'Unable to scan recent chat.'
+          );
+        }
+      } finally {
+        if (opts.manual) {
+          setExtractingMemories(false);
+        }
+      }
+    },
+    [handleAddMemory, handleUpdateMemory]
+  );
+
+  extractMemoriesRef.current = handleExtractMemories;
+
+  // Saved Workflows handlers
+  const handleSaveWorkflow = useCallback(
+    async (payload: {
+      name: string;
+      description: string;
+      steps: WorkflowStep[];
+      checkpointCount: number;
+    }): Promise<string | null> => {
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
+      if (!currentUid) return null;
+      const cleanName = payload.name.trim().slice(0, 100);
+      const cleanDesc = payload.description.trim().slice(0, 600);
+      const cleanSteps = payload.steps
+        .slice(0, 40)
+        .map((s, i) => cleanWorkflowStepForStorage(s, i));
+      if (!cleanName || cleanSteps.length === 0) return null;
+      const safeCpCount = Math.max(0, Math.min(10, Math.round(payload.checkpointCount || 0)));
+      const id = makeDocId('wf');
+      if (currentUser.isLocalDev) {
+        const entry: SavedWorkflow = {
+          id,
+          name: cleanName,
+          description: cleanDesc,
+          steps: cleanSteps,
+          checkpointCount: safeCpCount,
+          runCount: 0,
+          updatedAtMs: Date.now(),
+        };
+        setWorkflows((prev) => [entry, ...prev].slice(0, 50));
+        return id;
+      }
+      try {
+        await setDoc(doc(db, 'users', currentUid, 'workflows', id), {
+          ownerId: currentUid,
+          name: cleanName,
+          description: cleanDesc,
+          steps: cleanSteps,
+          checkpointCount: safeCpCount,
+          runCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return id;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `users/${currentUid}/workflows/${id}`);
+        return null;
+      }
+    },
+    []
+  );
+
+  const handleUpdateWorkflow = useCallback(
+    async (
+      id: string,
+      payload: {
+        name: string;
+        description: string;
+        steps: WorkflowStep[];
+        checkpointCount: number;
+      }
+    ): Promise<string | null> => {
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
+      if (!currentUid) return 'Sign in first.';
+      const cleanName = payload.name.trim().slice(0, 100);
+      const cleanDesc = payload.description.trim().slice(0, 600);
+      const cleanSteps = payload.steps
+        .slice(0, 40)
+        .map((s, i) => cleanWorkflowStepForStorage(s, i));
+      if (!cleanName || cleanSteps.length === 0) {
+        return 'Workflow needs a name and at least one step.';
+      }
+      const safeCpCount = Math.max(0, Math.min(10, Math.round(payload.checkpointCount || 0)));
+      if (currentUser.isLocalDev) {
+        setWorkflows((prev) =>
+          prev.map((w) =>
+            w.id === id
+              ? {
+                  ...w,
+                  name: cleanName,
+                  description: cleanDesc,
+                  steps: cleanSteps,
+                  checkpointCount: safeCpCount,
+                  updatedAtMs: Date.now(),
+                }
+              : w
+          )
+        );
+        return null;
+      }
+      try {
+        await updateDoc(doc(db, 'users', currentUid, 'workflows', id), {
+          name: cleanName,
+          description: cleanDesc,
+          steps: cleanSteps,
+          checkpointCount: safeCpCount,
+          updatedAt: serverTimestamp(),
+        });
+        return null;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${currentUid}/workflows/${id}`);
+        return 'Could not update workflow right now.';
+      }
+    },
+    []
+  );
+
+  const handleDeleteWorkflow = useCallback(async (id: string) => {
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
+    await deleteWorkflowCheckpoints(id);
+    if (!currentUid) return;
+    if (currentUser.isLocalDev) {
+      setWorkflows((prev) => prev.filter((w) => w.id !== id));
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'users', currentUid, 'workflows', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${currentUid}/workflows/${id}`);
+    }
+  }, []);
+
+  const handleIncrementWorkflowRun = useCallback(async (id: string) => {
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
+    if (!currentUid) return;
+    const target = workflowsRef.current.find((w) => w.id === id);
+    const nextCount = Math.min(1_000_000, (target?.runCount ?? 0) + 1);
+    if (currentUser.isLocalDev) {
+      setWorkflows((prev) =>
+        prev.map((w) =>
+          w.id === id ? { ...w, runCount: nextCount, updatedAtMs: Date.now() } : w
+        )
+      );
+      return;
+    }
+    try {
+      await updateDoc(doc(db, 'users', currentUid, 'workflows', id), {
+        runCount: nextCount,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${currentUid}/workflows/${id}`);
+    }
+  }, []);
+
+  const handleDesktopTaskCompleted = useCallback(
+    (summary: { goal: string; outcome: string; stepsSummary: string[] }) => {
+      void handleExtractMemories({
+        source: 'task',
+        taskSummary: summary,
+      });
+    },
+    [handleExtractMemories]
+  );
+
+  const maybeAutoExtractFromUserText = useCallback(
+    (userText: string, recentOverride?: Array<{ role: string; text: string }>) => {
+      if (memoryLearningPausedRef.current) return;
+      const trimmed = userText.trim();
+      if (trimmed.length >= 40) {
+        substantiveTurnCountRef.current += 1;
+      }
+      const hasSignal = shouldExtractMemoryFromText(trimmed);
+      const periodic = trimmed.length >= 40 && substantiveTurnCountRef.current % 4 === 0;
+      if (!hasSignal && !periodic) return;
+      const exchanges =
+        recentOverride ?? [
+          ...messagesRef.current.slice(-6).map((m) => ({ role: m.role, text: m.text })),
+          { role: 'user', text: trimmed },
+        ];
+      void handleExtractMemories({ source: 'auto', exchanges });
+    },
+    [handleExtractMemories]
+  );
+
   const applyJarvisActions = useCallback(
     (actions: JarvisAction[]): string[] => {
       const appliedLabels: string[] = [];
@@ -1586,15 +2175,112 @@ export default function App() {
         } else if (action.name === 'run_desktop_task') {
           const desktopGoal = String(action.args.goal ?? '').trim().slice(0, 600);
           if (desktopGoal) {
+            const normKey = desktopGoal.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+            const now = Date.now();
+            const prevKey = lastDesktopTaskRef.current.key;
+            const elapsed = now - lastDesktopTaskRef.current.ts;
+            const isOverlapping =
+              Boolean(normKey && prevKey) &&
+              elapsed < 4000 &&
+              (normKey === prevKey ||
+                (elapsed < 2200 && (normKey.includes(prevKey) || prevKey.includes(normKey))));
+            if (isOverlapping) {
+              continue;
+            }
+            lastDesktopTaskRef.current = { key: normKey, ts: now };
             setActiveSection('desktop-hands');
-            setHandsExpandNonce((n) => n + 1);
-            setDesktopHandsTask({ goal: desktopGoal, nonce: Date.now() + Math.random() });
-            window.setTimeout(() => {
-              document
-                .getElementById('desktop-hands')
-                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 120);
-            appliedLabels.push(`Opened Desktop Hands: "${desktopGoal.slice(0, 60)}"`);
+            setDesktopHandsTask({ goal: desktopGoal, nonce: now + Math.random() });
+            if (!document.hidden) {
+              window.setTimeout(() => {
+                document
+                  .getElementById('desktop-hands')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 120);
+            }
+            appliedLabels.push(`Desktop task: "${desktopGoal.slice(0, 60)}"`);
+          }
+        } else if (action.name === 'run_saved_workflow') {
+          const workflowName = String(action.args.workflowName ?? '').trim();
+          const workflowId = action.args.workflowId
+            ? String(action.args.workflowId).trim()
+            : undefined;
+          const match = findMatchingWorkflow(workflowsRef.current, workflowName, workflowId);
+          if (match) {
+            const now = Date.now();
+            const key = `wf:${match.id}`;
+            if (
+              lastDesktopTaskRef.current.key === key &&
+              now - lastDesktopTaskRef.current.ts < 4000
+            ) {
+              continue;
+            }
+            lastDesktopTaskRef.current = { key, ts: now };
+            setActiveSection('desktop-hands');
+            setDesktopHandsWorkflow({
+              workflowId: match.id,
+              workflowName: match.name,
+              nonce: now + Math.random(),
+            });
+            if (!document.hidden) {
+              window.setTimeout(() => {
+                document
+                  .getElementById('desktop-hands')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 120);
+            }
+            appliedLabels.push(`Running workflow: "${match.name}"`);
+          } else if (workflowName) {
+            setNotifications((prev) => [
+              {
+                id: `wf-miss-${Date.now()}`,
+                title: 'Workflow not found',
+                detail: `No saved workflow matched "${workflowName}".`,
+                time: formatNowTime(),
+                read: false,
+                tone: 'tertiary',
+              },
+              ...prev.slice(0, 6),
+            ]);
+          }
+        } else if (action.name === 'save_memory') {
+          const rawContent = sanitizeMemoryContent(action.args.content);
+          const category = sanitizeMemoryCategory(action.args.category);
+          const pinned = Boolean(action.args.pinned);
+          if (
+            rawContent &&
+            !containsSensitiveSecret(rawContent) &&
+            !containsPromptInjection(rawContent)
+          ) {
+            void handleAddMemory(category, rawContent, pinned, 'manual');
+            appliedLabels.push(`Remembered: "${rawContent.slice(0, 60)}"`);
+          }
+        } else if (action.name === 'forget_memory') {
+          const q = normalizeMemoryKey(String(action.args.query ?? ''));
+          if (q) {
+            let match = memoriesRef.current.find((m) => {
+              const mk = normalizeMemoryKey(m.content);
+              return mk === q || mk.includes(q) || q.includes(mk);
+            });
+            if (!match) {
+              const qTokens = new Set(q.split(' ').filter((t) => t.length >= 2));
+              let bestScore = 0;
+              for (const m of memoriesRef.current) {
+                const mTokens = normalizeMemoryKey(m.content).split(' ');
+                let hits = 0;
+                for (const t of mTokens) {
+                  if (qTokens.has(t)) hits += 1;
+                }
+                const score = qTokens.size > 0 ? hits / qTokens.size : 0;
+                if (score > bestScore && score >= 0.5) {
+                  bestScore = score;
+                  match = m;
+                }
+              }
+            }
+            if (match) {
+              void handleDeleteMemory(match.id);
+              appliedLabels.push(`Forgot: "${match.content.slice(0, 60)}"`);
+            }
           }
         }
       }
@@ -1602,9 +2288,11 @@ export default function App() {
       return appliedLabels;
     },
     [
+      handleAddMemory,
       handleAddTask,
       handleCreateWorkItem,
       handleDeferOpenTasks,
+      handleDeleteMemory,
       handleToggleTask,
       handleUpdateWorkItem,
       persistSettings,
@@ -1650,6 +2338,13 @@ export default function App() {
         format: w.format,
         title: w.title,
         status: w.status,
+      })),
+      memories: formatMemoriesForPrompt(memoriesRef.current),
+      savedWorkflows: workflowsRef.current.slice(0, 30).map((w) => ({
+        id: w.id,
+        name: w.name,
+        description: w.description,
+        stepCount: w.steps.length,
       })),
     };
   }, []);
@@ -1728,6 +2423,9 @@ export default function App() {
         timestamp: formatNowTime(),
         text,
       });
+      if (role === 'user') {
+        maybeAutoExtractFromUserText(text);
+      }
     },
     onError: (msg) => {
       setErrorMessage(msg);
@@ -1920,11 +2618,14 @@ export default function App() {
     const saved = loadLocalDevWorkspace();
     setAuthNotice(null);
     setFocusShield(saved.focusShield);
+    setMemoryLearningPaused(Boolean(saved.memoryLearningPaused));
     setVoiceConfig(saved.voiceConfig);
     setTasks(saved.tasks);
     setMessages(saved.messages);
     setWorkItems(saved.workItems);
     setWebsites(saved.websites);
+    setMemories(saved.memories ?? []);
+    setWorkflows(saved.workflows ?? []);
     setUser(MOCK_LOCAL_USER);
     setAccessToken(null);
     setNeedsAuth(false);
@@ -1945,11 +2646,16 @@ export default function App() {
     setMessages([]);
     setWorkItems([]);
     setWebsites([]);
+    setMemories([]);
+    setWorkflows([]);
+    setMemoryDrawerOpen(false);
+    setMemoryExtractStatus(null);
     setActiveWebsiteId(null);
     setWebsiteUndoMap({});
     setWebsiteSummary(null);
     setWebsiteError(null);
     setDesktopHandsTask(null);
+    setDesktopHandsWorkflow(null);
     setNeedsAuth(true);
   };
 
@@ -1973,6 +2679,7 @@ export default function App() {
   const handleSpeakHandsLine = useCallback(
     (text: string) => {
       if (!text.trim()) return;
+      if (liveStatusRef.current === 'live' || liveStatusRef.current === 'connecting') return;
       void speakMessage({
         id: makeDocId('hands-tts'),
         role: 'assistant',
@@ -2060,7 +2767,17 @@ export default function App() {
 
       await saveMessageToCloud(botMsg);
 
-      if (voiceConfigRef.current.spokenReplies && liveStatus !== 'live') {
+      maybeAutoExtractFromUserText(trimmed, [
+        ...messagesRef.current.slice(-6).map((m) => ({ role: m.role, text: m.text })),
+        { role: 'user', text: trimmed },
+        { role: 'assistant', text: String(data.reply ?? '') },
+      ]);
+
+      if (
+        voiceConfigRef.current.spokenReplies &&
+        liveStatusRef.current !== 'live' &&
+        liveStatusRef.current !== 'connecting'
+      ) {
         void speakMessage(botMsg);
       }
     } catch (err: unknown) {
@@ -2261,6 +2978,12 @@ export default function App() {
         userName={user?.displayName || 'Workspace User'}
         userEmail={user?.email || ''}
         isLocalDev={Boolean(user?.isLocalDev)}
+        memoryCount={memories.length}
+        memoryLearningPaused={memoryLearningPaused}
+        onOpenMemory={() => {
+          setMemoryExtractStatus(null);
+          setMemoryDrawerOpen(true);
+        }}
         onSignOut={handleSignOut}
       />
 
@@ -2285,14 +3008,21 @@ export default function App() {
             assistantName={activePersona.name}
             voiceConfig={voiceConfig}
             aiConfigured={aiHealth.aiConfigured}
-            liveVoiceActive={liveStatus === 'live'}
+            liveVoiceActive={liveStatus === 'live' || liveStatus === 'connecting'}
             sharedScreenStream={screenStream}
             incomingTask={desktopHandsTask}
+            workflows={workflows}
+            incomingWorkflow={desktopHandsWorkflow}
             openSetupNonce={handsSetupNonce}
             expandNonce={handsExpandNonce}
             onSpeakLine={handleSpeakHandsLine}
             onOpenAiSetup={() => setSetupModalOpen(true)}
             onNotify={handleHandsNotify}
+            onSaveWorkflow={handleSaveWorkflow}
+            onUpdateWorkflow={handleUpdateWorkflow}
+            onDeleteWorkflow={handleDeleteWorkflow}
+            onIncrementWorkflowRun={handleIncrementWorkflowRun}
+            onTaskCompleted={handleDesktopTaskCompleted}
           />
 
           {/* Left 4 Columns: Daily Briefing & Task Manager */}
@@ -2593,6 +3323,24 @@ export default function App() {
               ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }, 120);
         }}
+      />
+
+      <MemoryManagerDrawer
+        open={memoryDrawerOpen}
+        onClose={() => setMemoryDrawerOpen(false)}
+        assistantName={activePersona.name}
+        memories={memories}
+        learningPaused={memoryLearningPaused}
+        extracting={extractingMemories}
+        extractStatus={memoryExtractStatus}
+        isLocalDev={Boolean(user?.isLocalDev)}
+        onToggleLearningPaused={handleToggleMemoryLearning}
+        onAddMemory={(category, content, pinned) =>
+          handleAddMemory(category, content, pinned, 'manual')
+        }
+        onUpdateMemory={(id, patch) => handleUpdateMemory(id, patch)}
+        onDeleteMemory={handleDeleteMemory}
+        onExtractFromChat={() => handleExtractMemories({ manual: true, source: 'auto' })}
       />
 
       <OfflineIndicator />

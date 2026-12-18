@@ -156,8 +156,9 @@ export interface BuiltWebsite {
   updatedLabel?: string;
 }
 
-export type DesktopHandsMode = 'hands' | 'guide';
+export type DesktopHandsMode = 'hands' | 'guide' | 'record' | 'workflows';
 export type DesktopHandsRunPolicy = 'approve' | 'auto';
+export type DesktopHandsSpeed = 'fast' | 'precise';
 export type DesktopHandsActionType =
   | 'click'
   | 'double_click'
@@ -182,9 +183,11 @@ export interface DesktopHandsAction {
   pressEnter?: boolean;
   key?: string;
   keys?: string[];
+  deltaX?: number;
   deltaY?: number;
   waitMs?: number;
   reason: string;
+  verifiedOnScreen?: string;
   spokenLine: string;
   requiresConfirmation: boolean;
   safetyReason?: string;
@@ -200,6 +203,8 @@ export interface DesktopHandsFrame {
   screenHeight: number;
   source: 'bridge' | 'display' | 'upload';
   capturedAt: number;
+  halted?: boolean;
+  haltReason?: string;
 }
 
 export type DesktopHandsStepStatus =
@@ -218,6 +223,92 @@ export interface DesktopHandsStep {
   resultNote?: string;
   timestamp: string;
 }
+
+export type MemoryCategory =
+  | 'name'
+  | 'preference'
+  | 'routine'
+  | 'project'
+  | 'tone'
+  | 'correction'
+  | 'general';
+
+export type MemorySource = 'auto' | 'manual' | 'task';
+
+export interface UserMemory {
+  id: string;
+  category: MemoryCategory;
+  content: string;
+  pinned: boolean;
+  source: MemorySource;
+  updatedAtMs?: number;
+}
+
+export type WorkflowStepActionType = Exclude<DesktopHandsActionType, 'done'>;
+
+export interface RecordedRawEvent {
+  action: WorkflowStepActionType;
+  x?: number;
+  y?: number;
+  text?: string;
+  pressEnter?: boolean;
+  key?: string;
+  keys?: string[];
+  deltaX?: number;
+  deltaY?: number;
+  delayMs?: number;
+  redacted?: boolean;
+  checkpointId?: string;
+}
+
+export interface RecordedCheckpoint {
+  id: string;
+  eventIndex: number;
+  imageBase64: string;
+  mimeType: string;
+  width: number;
+  height: number;
+}
+
+export interface WorkflowStep {
+  id: string;
+  action: WorkflowStepActionType;
+  targetLabel: string;
+  x?: number;
+  y?: number;
+  toX?: number;
+  toY?: number;
+  text?: string;
+  pressEnter?: boolean;
+  key?: string;
+  keys?: string[];
+  deltaX?: number;
+  deltaY?: number;
+  delayMs?: number;
+  waitMs?: number;
+  reason?: string;
+  checkpointHint?: string;
+  requiresConfirmation?: boolean;
+  safetyReason?: string;
+  hasLocalCheckpoint?: boolean;
+}
+
+export interface SavedWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  steps: WorkflowStep[];
+  checkpointCount: number;
+  runCount: number;
+  updatedAtMs?: number;
+}
+
+export interface IncomingWorkflowRun {
+  workflowId: string;
+  workflowName: string;
+  nonce: number;
+}
+
 
 
 

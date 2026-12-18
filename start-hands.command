@@ -35,4 +35,4 @@ if ! "$VENV_DIR/bin/python" -c "import pyautogui, PIL, mss" >/dev/null 2>&1; the
 fi
 
 echo ""
-exec "$VENV_DIR/bin/python" "$SCRIPT_PATH" "$@"
+exec "$VENV_DIR/bin/python" "$SCRIPT_PATH" --persist-token --replace "$@"

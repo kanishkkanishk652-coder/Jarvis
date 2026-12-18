@@ -21,7 +21,7 @@ if "%PY_CMD%"=="" (
 
 if "%PY_CMD%"=="" (
   echo Python 3 is required to run J.A.R.V.I.S. Desktop Hands.
-  echo Install Python 3 from https://www.python.org/downloads/ (check "Add Python to PATH") and try again.
+  echo Install Python 3 from https://www.python.org/downloads/ ^(check "Add Python to PATH"^) and try again.
   pause
   exit /b 1
 )
@@ -49,6 +49,11 @@ if errorlevel 1 (
   )
 )
 
+if exist "%~dp0jarvis_hands_bridge (1).py" (
+  echo Note: Found "jarvis_hands_bridge (1).py" in this folder. If you downloaded a newer version, delete the old "jarvis_hands_bridge.py" and rename the newer file to "jarvis_hands_bridge.py".
+  echo.
+)
+
 echo.
-"%VENV_DIR%\Scripts\python.exe" "%SCRIPT_PATH%" %*
+"%VENV_DIR%\Scripts\python.exe" "%SCRIPT_PATH%" --persist-token --replace %*
 pause
