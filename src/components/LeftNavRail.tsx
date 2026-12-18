@@ -17,6 +17,7 @@ const NAV_ITEMS: Array<{
   icon: string;
 }> = [
   { id: 'neural-core', label: 'Neural Core', icon: 'blur_circular' },
+  { id: 'desktop-hands', label: 'Desktop Hands', icon: 'pan_tool_alt' },
   { id: 'briefing', label: 'Briefing & Gmail', icon: 'calendar_today' },
   { id: 'website-studio', label: 'Voice Web Studio', icon: 'web' },
   { id: 'work-hub', label: 'Creator & Work', icon: 'rocket_launch' },

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  getPersonaOption,
+  pickBrowserSpeechVoice,
+  TTS_VOICE_OPTIONS,
+} from '../data/initialWorkspace';
 import type {
+  AssistantPersonaId,
   HumorStyle,
   JarvisAction,
   JarvisLanguageCode,
@@ -10,15 +16,25 @@ import type {
 export type LiveVoiceStatus = 'idle' | 'wake-listening' | 'connecting' | 'live';
 
 const WAKE_REGEX =
-  /\b(?:wake\s+up[\s,]+jarvis|(?:hi|hey)[\s,]+jarvis)\b|वेक\s*अप\s*जार्विस|हाय\s*जार्विस|हे\s*जार्विस/i;
+  /\b(?:wake\s+up[\s,]+(?:jarvis|ultron|friday|kanishk)|(?:hi|hey)[\s,]+(?:jarvis|ultron|friday|kanishk))\b|(?:वेक\s*अप|हाय|हे)\s*(?:जार्विस|अल्ट्रॉन|फ्राइडे|कनिष्क)/i;
 
 const GOODBYE_REGEX =
-  /\b(?:good\s?bye[\s,]+jarvis|jarvis[\s,]+good\s?bye|bye[\s,]+jarvis|jarvis[\s,]+bye)\b|गुड\s*बाय\s*जार्विस|जार्विस\s*गुड\s*बाय|अलविदा\s*जार्विस|जार्विस\s*अलविदा/i;
+  /\b(?:good\s?bye[\s,]+(?:jarvis|ultron|friday|kanishk)|(?:jarvis|ultron|friday|kanishk)[\s,]+good\s?bye|bye[\s,]+(?:jarvis|ultron|friday|kanishk)|(?:jarvis|ultron|friday|kanishk)[\s,]+bye)\b|(?:गुड\s*बाय|अलविदा)\s*(?:जार्विस|अल्ट्रॉन|फ्राइडे|कनिष्क)|(?:जार्विस|अल्ट्रॉन|फ्राइडे|कनिष्क)\s*(?:गुड\s*बाय|अलविदा)/i;
 
-function getGoodbyeLine(language: JarvisLanguageCode, humorStyle: HumorStyle): string {
+function getGoodbyeLine(
+  language: JarvisLanguageCode,
+  persona: AssistantPersonaId
+): string {
   const byLanguage: Partial<Record<JarvisLanguageCode, string>> = {
     'hi-IN': 'अलविदा! माइक्रोफ़ोन बंद कर रहा हूँ। जब भी ज़रूरत हो, फिर से बुला लीजिएगा।',
-    hinglish: 'Bye! Mic band kar raha hoon, jab kaam ho tab button dabakar bula lena.',
+    hinglish:
+      persona === 'ultron'
+        ? 'Chalo, thodi shanti milegi. Mic band hai—kaam bigaadna mat.'
+        : persona === 'friday'
+          ? 'Session khatam. Microphone band kar diya gaya hai.'
+          : persona === 'kanishk'
+            ? 'Theek hai, boss sign off kar raha hai! Mic band hai—mere bina survive kar lena!'
+            : 'Bye dost! Apna khayal rakhna, tum kar loge. Mic band kar raha hoon.',
     'es-ES': '¡Adiós! Apago el micrófono hasta que vuelvas a llamarme.',
     'fr-FR': 'Au revoir ! Je coupe le microphone jusqu’à votre retour.',
     'de-DE': 'Auf Wiedersehen! Ich schalte das Mikrofon aus, bis du mich wieder brauchst.',
@@ -31,16 +47,16 @@ function getGoodbyeLine(language: JarvisLanguageCode, humorStyle: HumorStyle): s
   const localized = byLanguage[language];
   if (localized) return localized;
 
-  if (humorStyle === 'sarcastic') {
-    return 'Goodbye! Shutting off my ears now. Try not to miss me too much.';
+  if (persona === 'ultron') {
+    return 'Finally, some quiet. Microphone is off. Try not to mess things up while I am gone.';
   }
-  if (humorStyle === 'playful') {
-    return 'Catch you later! Microphone is officially off until you tap back in.';
+  if (persona === 'friday') {
+    return 'Session ended. Microphone disabled.';
   }
-  if (humorStyle === 'classic') {
-    return 'Goodbye. Turning off your microphone now until you return.';
+  if (persona === 'kanishk') {
+    return 'Alright, the boss is stepping out. Mic is off—try to survive without my genius until next time!';
   }
-  return 'Goodbye! Going radio silent and shutting off the microphone until you call.';
+  return 'Take care, my friend. You are doing great—I am shutting off the microphone now until you call me back.';
 }
 
 export interface LiveMistakePayload {
@@ -51,6 +67,7 @@ export interface LiveMistakePayload {
 }
 
 interface UseJarvisLiveOptions {
+  persona: AssistantPersonaId;
   voiceName: TtsVoiceName;
   language: JarvisLanguageCode;
   speechLang: string;
@@ -111,6 +128,7 @@ function base64PcmToFloat32(base64: string): Float32Array {
 }
 
 export function useJarvisLive({
+  persona,
   voiceName,
   language,
   speechLang,
@@ -166,6 +184,8 @@ export function useJarvisLive({
   const farewellPendingRef = useRef(false);
   const farewellDeadlineRef = useRef(0);
 
+  const personaRef = useRef(persona);
+  personaRef.current = persona;
   const voiceNameRef = useRef(voiceName);
   voiceNameRef.current = voiceName;
   const languageRef = useRef(language);
@@ -495,8 +515,9 @@ export function useJarvisLive({
           if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
             wakeActiveRef.current = false;
             setStatusSynced('idle');
+            const personaName = getPersonaOption(personaRef.current).name;
             onErrorRef.current(
-              'Microphone permission is required for "Wake up Jarvis" detection.'
+              `Microphone permission is required for "Wake up ${personaName}" detection.`
             );
           }
         };
@@ -528,6 +549,7 @@ export function useJarvisLive({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: cleanText,
+          persona: personaRef.current,
           voice: voiceNameRef.current,
           language: languageRef.current,
           humorStyle: humorStyleRef.current,
@@ -566,8 +588,19 @@ export function useJarvisLive({
         try {
           window.speechSynthesis.cancel();
           const utter = new SpeechSynthesisUtterance(cleanText);
-          utter.lang = speechLangRef.current || 'en-US';
-          utter.rate = 1.03;
+          const personaOpt = getPersonaOption(personaRef.current);
+          const voiceOpt = TTS_VOICE_OPTIONS.find(
+            (v) => v.value === voiceNameRef.current
+          );
+          const targetLang = speechLangRef.current || 'en-US';
+          utter.lang = targetLang;
+          utter.pitch = personaOpt.browserPitch;
+          utter.rate = personaOpt.browserRate;
+          const chosen = pickBrowserSpeechVoice(
+            targetLang,
+            voiceOpt?.gender ?? personaOpt.gender
+          );
+          if (chosen) utter.voice = chosen;
           utter.onend = () => resolve();
           utter.onerror = () => resolve();
           window.speechSynthesis.speak(utter);
@@ -663,7 +696,7 @@ export function useJarvisLive({
             onTurnTranscriptRef.current('user', spoken);
             const byeLine = getGoodbyeLine(
               languageRef.current,
-              humorStyleRef.current
+              personaRef.current
             );
             assistantDraftRef.current = byeLine;
             setLiveAssistantDraft(byeLine);
@@ -691,6 +724,7 @@ export function useJarvisLive({
                   history: universalHistoryRef.current,
                   workspaceContext: getContextRef.current(),
                   voicePrefs: {
+                    persona: personaRef.current,
                     language: languageRef.current,
                     humorStyle: humorStyleRef.current,
                     customVoiceStyle: customVoiceStyleRef.current,
@@ -759,15 +793,17 @@ export function useJarvisLive({
           universalAbortRef.current = ctrl;
           try {
             const firstName = userNameRef.current?.trim().split(/\s+/)[0] || '';
+            const personaName = getPersonaOption(personaRef.current).name;
             const res = await fetch('/api/jarvis/chat', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               signal: ctrl.signal,
               body: JSON.stringify({
-                message: `The user${firstName ? ` (${firstName})` : ''} just woke you up by saying "Wake up Jarvis". Reply with a single crisp greeting sentence in your configured language and humor tone asking how you can help.`,
+                message: `The user${firstName ? ` (${firstName})` : ''} just woke you up by calling your name. Stay strictly in character as ${personaName} and reply with a single crisp greeting sentence in your configured language.`,
                 history: [],
                 workspaceContext: getContextRef.current(),
                 voicePrefs: {
+                  persona: personaRef.current,
                   language: languageRef.current,
                   humorStyle: humorStyleRef.current,
                   customVoiceStyle: customVoiceStyleRef.current,
@@ -861,6 +897,7 @@ export function useJarvisLive({
           ws.send(
             JSON.stringify({
               type: 'start',
+              persona: personaRef.current,
               voiceName: voiceNameRef.current,
               language: languageRef.current,
               humorStyle: humorStyleRef.current,

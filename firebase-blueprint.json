@@ -13,6 +13,12 @@
         },
         "focusShield": { "type": "boolean" },
         "spokenReplies": { "type": "boolean" },
+        "persona": {
+          "type": "string",
+          "enum": ["jarvis", "ultron", "friday", "kanishk"],
+          "minLength": 1,
+          "maxLength": 24
+        },
         "voiceName": {
           "type": "string",
           "enum": ["Kore", "Puck", "Charon", "Fenrir", "Zephyr"],

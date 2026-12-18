@@ -9,6 +9,7 @@ interface NeuralCorePanelProps {
   thinking: boolean;
   liveStatus: LiveVoiceStatus;
   liveVoiceMode?: 'gemini' | 'universal';
+  assistantName?: string;
   speechLang?: string;
   liveUserDraft: string;
   liveAssistantDraft: string;
@@ -52,6 +53,7 @@ export function NeuralCorePanel({
   thinking,
   liveStatus,
   liveVoiceMode = 'gemini',
+  assistantName = 'Jarvis',
   speechLang = 'en-US',
   liveUserDraft,
   liveAssistantDraft,
@@ -188,7 +190,7 @@ export function NeuralCorePanel({
         : liveStatus === 'connecting'
           ? 'Connecting Live...'
           : liveStatus === 'wake-listening'
-            ? 'Say "Wake up Jarvis"'
+            ? `Say "Wake up ${assistantName}"`
             : thinking
               ? 'Processing Command'
               : speakingMessageId
@@ -270,17 +272,17 @@ export function NeuralCorePanel({
       <div className="text-center flex flex-col gap-1">
         <h2 className="font-headline text-[20px] leading-[26px] font-semibold text-on-surface text-balance">
           {liveStatus === 'live'
-            ? 'Live with Jarvis'
+            ? `Live with ${assistantName}`
             : liveStatus === 'wake-listening'
-              ? 'Listening for "Wake up Jarvis"'
-              : 'Speak or type to Jarvis'}
+              ? `Listening for "Wake up ${assistantName}"`
+              : `Speak or type to ${assistantName}`}
         </h2>
         <p className="font-body text-[14px] leading-[20px] text-on-surface-variant text-pretty">
           {liveStatus === 'live'
-            ? 'Hands-free voice connected. Say "Jarvis goodbye" to turn the mic completely off.'
+            ? `Hands-free voice connected. Say "${assistantName} goodbye" to turn the mic completely off.`
             : liveVoiceMode === 'universal'
-              ? 'Tap the core for hands-free voice, or say "Wake up Jarvis" to wake & greet.'
-              : 'Tap the core for Gemini Live voice, or enable the "Wake up Jarvis" wake listener.'}
+              ? `Tap the core for hands-free voice, or say "Wake up ${assistantName}" to wake & greet.`
+              : `Tap the core for Gemini Live voice, or enable the "Wake up ${assistantName}" wake listener.`}
         </p>
       </div>
 
@@ -330,7 +332,7 @@ export function NeuralCorePanel({
             <span>
               {liveStatus === 'wake-listening'
                 ? 'Stop Wake Listener'
-                : 'Listen for "Wake up Jarvis"'}
+                : `Listen for "Wake up ${assistantName}"`}
             </span>
           </button>
         )}
@@ -391,7 +393,7 @@ export function NeuralCorePanel({
         {messages.length === 0 && !liveUserDraft && !liveAssistantDraft ? (
           <div className="rounded-xl bg-surface-container p-4 border border-outline-variant text-center">
             <p className="font-body text-[13px] text-on-surface-variant">
-              Tap Start Live Voice or say &ldquo;Wake up Jarvis&rdquo; for a greeting and live chat. Say &ldquo;Jarvis goodbye&rdquo; to turn the mic completely off.
+              Tap Start Live Voice or say &ldquo;Wake up {assistantName}&rdquo; for a greeting and live chat. Say &ldquo;{assistantName} goodbye&rdquo; to turn the mic completely off.
             </p>
           </div>
         ) : (
@@ -421,7 +423,7 @@ export function NeuralCorePanel({
               <div key={msg.id} className="flex flex-col items-start gap-1">
                 <div className="w-full flex items-center justify-between">
                   <span className="font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium text-primary">
-                    Jarvis • {msg.timestamp}
+                    {assistantName} • {msg.timestamp}
                   </span>
                   <button
                     type="button"
@@ -482,7 +484,9 @@ export function NeuralCorePanel({
 
         {liveAssistantDraft && (
           <div className="flex flex-col items-start gap-1">
-            <span className="font-mono text-[11px] text-secondary">Jarvis (speaking)</span>
+            <span className="font-mono text-[11px] text-secondary">
+              {assistantName} (speaking)
+            </span>
             <div className="w-full rounded-xl bg-surface-container p-4 border border-secondary/40">
               <p className="font-body text-[14px] leading-[20px] text-on-surface text-pretty">
                 {liveAssistantDraft}
@@ -494,7 +498,7 @@ export function NeuralCorePanel({
         {thinking && (
           <div className="flex flex-col items-start gap-1">
             <span className="font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium text-primary">
-              Jarvis
+              {assistantName}
             </span>
             <div className="w-full rounded-xl bg-surface-container p-4 border border-primary/30">
               <p className="font-mono text-[12px] text-on-surface-variant">

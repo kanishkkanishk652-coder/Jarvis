@@ -160,7 +160,7 @@ export function SignedOutLaunchScreen({
           </button>
         )}
 
-        <PWAInstallButton />
+        <PWAInstallButton variant="prominent" label="Download Desktop App" />
       </div>
     </div>
   );

@@ -3,12 +3,14 @@ export type TaskFilter = 'all' | 'open' | 'done';
 export type CaptureMode = 'Wake "Jarvis"' | 'Push-to-Talk' | 'Whisper Mode';
 export type NavSection =
   | 'neural-core'
+  | 'desktop-hands'
   | 'briefing'
   | 'voice-gesture-config'
   | 'task-manager'
   | 'work-hub'
   | 'website-studio';
 export type TtsVoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+export type AssistantPersonaId = 'jarvis' | 'ultron' | 'friday' | 'kanishk';
 export type HumorStyle = 'classic' | 'witty' | 'sarcastic' | 'playful';
 export type JarvisLanguageCode =
   | 'en-US'
@@ -86,6 +88,7 @@ export interface VoiceGestureConfig {
   airPinchScroll: boolean;
   gazeToWake: boolean;
   spokenReplies: boolean;
+  persona: AssistantPersonaId;
   voiceName: TtsVoiceName;
   language: JarvisLanguageCode;
   humorStyle: HumorStyle;
@@ -152,6 +155,70 @@ export interface BuiltWebsite {
   previousHtml?: string;
   updatedLabel?: string;
 }
+
+export type DesktopHandsMode = 'hands' | 'guide';
+export type DesktopHandsRunPolicy = 'approve' | 'auto';
+export type DesktopHandsActionType =
+  | 'click'
+  | 'double_click'
+  | 'right_click'
+  | 'move'
+  | 'drag'
+  | 'type_text'
+  | 'press_key'
+  | 'hotkey'
+  | 'scroll'
+  | 'wait'
+  | 'done';
+
+export interface DesktopHandsAction {
+  action: DesktopHandsActionType;
+  x?: number;
+  y?: number;
+  toX?: number;
+  toY?: number;
+  targetLabel: string;
+  text?: string;
+  pressEnter?: boolean;
+  key?: string;
+  keys?: string[];
+  deltaY?: number;
+  waitMs?: number;
+  reason: string;
+  spokenLine: string;
+  requiresConfirmation: boolean;
+  safetyReason?: string;
+}
+
+export interface DesktopHandsFrame {
+  dataUrl: string;
+  base64: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  screenWidth: number;
+  screenHeight: number;
+  source: 'bridge' | 'display' | 'upload';
+  capturedAt: number;
+}
+
+export type DesktopHandsStepStatus =
+  | 'pending'
+  | 'running'
+  | 'done'
+  | 'skipped'
+  | 'error'
+  | 'guided';
+
+export interface DesktopHandsStep {
+  id: string;
+  index: number;
+  action: DesktopHandsAction;
+  status: DesktopHandsStepStatus;
+  resultNote?: string;
+  timestamp: string;
+}
+
 
 
 

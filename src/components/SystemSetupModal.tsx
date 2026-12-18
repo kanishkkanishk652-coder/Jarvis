@@ -10,6 +10,7 @@ interface SystemSetupModalProps {
   liveVoiceSupported: boolean;
   workspaceConnected: boolean;
   onReconnectWorkspace: () => void;
+  onOpenDesktopHandsSetup?: () => void;
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -29,6 +30,7 @@ export function SystemSetupModal({
   liveVoiceSupported,
   workspaceConnected,
   onReconnectWorkspace,
+  onOpenDesktopHandsSetup,
 }: SystemSetupModalProps) {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const { isInstalled } = usePWAInstall();
@@ -170,6 +172,29 @@ export function SystemSetupModal({
             <PWAInstallButton />
           )}
         </div>
+
+        {onOpenDesktopHandsSetup && (
+          <div className="rounded-xl bg-surface-container-low border border-outline-variant p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="font-title text-[14px] font-semibold text-on-surface">
+                Desktop Hands (Mouse &amp; Keyboard)
+              </span>
+              <span className="font-body text-[12px] text-on-surface-variant">
+                Connect the local Python helper so the assistant can click, type, and complete tasks on your computer.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenDesktopHandsSetup}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-surface-container-high border border-outline-variant font-label text-[12px] font-semibold text-primary hover:border-primary transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                pan_tool_alt
+              </span>
+              <span>Setup Bridge</span>
+            </button>
+          </div>
+        )}
 
         {/* Local Computer Setup Guide */}
         <div className="rounded-xl bg-surface-container-lowest border border-outline-variant p-4 flex flex-col gap-3">

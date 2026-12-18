@@ -43,6 +43,7 @@ service cloud.firestore {
           'uid',
           'focusShield',
           'spokenReplies',
+          'persona',
           'voiceName',
           'captureMode',
           'micSensitivity',
@@ -60,6 +61,10 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && data.focusShield is bool
         && data.spokenReplies is bool
+        && (!('persona' in data) || (
+          data.persona is string
+          && data.persona in ['jarvis', 'ultron', 'friday', 'kanishk']
+        ))
         && data.voiceName is string
         && data.voiceName in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']
         && data.captureMode is string
@@ -222,6 +227,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'focusShield',
           'spokenReplies',
+          'persona',
           'voiceName',
           'captureMode',
           'micSensitivity',

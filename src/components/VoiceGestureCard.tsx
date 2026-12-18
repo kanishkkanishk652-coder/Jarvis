@@ -1,4 +1,10 @@
-import { HUMOR_OPTIONS, LANGUAGE_OPTIONS } from '../data/initialWorkspace';
+import {
+  getPersonaOption,
+  HUMOR_OPTIONS,
+  LANGUAGE_OPTIONS,
+  PERSONA_OPTIONS,
+  TTS_VOICE_OPTIONS,
+} from '../data/initialWorkspace';
 import type {
   CaptureMode,
   HumorStyle,
@@ -20,17 +26,17 @@ const CAPTURE_MODES: Array<{ value: CaptureMode; label: string }> = [
   { value: 'Whisper Mode', label: 'Whisper' },
 ];
 
-const TTS_VOICES: TtsVoiceName[] = ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'];
-
 export function VoiceGestureCard({
   config,
   onChange,
   onTestVoice,
   testingVoice = false,
 }: VoiceGestureCardProps) {
+  const activePersona = getPersonaOption(config.persona);
   const activeHumor =
     HUMOR_OPTIONS.find((opt) => opt.value === config.humorStyle) ??
-    HUMOR_OPTIONS[1];
+    HUMOR_OPTIONS[0];
+  const isPureAi = activePersona.id === 'friday';
 
   return (
     <div
@@ -46,7 +52,7 @@ export function VoiceGestureCard({
         </span>
       </div>
 
-      {/* Spoken Replies Toggle, Voice, Language & Humor */}
+      {/* Spoken Replies Toggle, Voice Personas, Language & Humor */}
       <div className="rounded-lg bg-surface-container p-4 border border-outline-variant flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -61,7 +67,7 @@ export function VoiceGestureCard({
                 Spoken Replies
               </span>
               <span className="font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium text-on-surface-variant truncate">
-                Speak Jarvis answers aloud
+                Speak {activePersona.name}&rsquo;s answers aloud
               </span>
             </div>
           </div>
@@ -88,21 +94,83 @@ export function VoiceGestureCard({
           </button>
         </div>
 
+        {/* Assistant Persona Selector */}
+        <div className="flex flex-col gap-2 pt-2 border-t border-outline-variant">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-label text-[12px] font-semibold text-on-surface-variant">
+              AI Voice Persona
+            </span>
+            <span className="font-mono text-[11px] text-primary">
+              {activePersona.badge}
+            </span>
+          </div>
+          <div
+            className="grid grid-cols-2 gap-1.5"
+            role="radiogroup"
+            aria-label="Select AI voice persona"
+          >
+            {PERSONA_OPTIONS.map((persona) => {
+              const selected = activePersona.id === persona.id;
+              return (
+                <button
+                  key={persona.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() =>
+                    onChange({
+                      ...config,
+                      persona: persona.id,
+                      voiceName: persona.defaultVoice,
+                      humorStyle: persona.defaultHumor,
+                    })
+                  }
+                  className={`flex items-start gap-2 rounded-lg border p-2.5 text-left transition-colors duration-100 cursor-pointer focus-visible:outline-2 focus-visible:outline-primary ${
+                    selected
+                      ? 'bg-primary/12 border-primary/60 text-on-surface'
+                      : 'bg-surface-container-lowest border-outline-variant text-on-surface-variant hover:border-primary/40 hover:text-on-surface'
+                  }`}
+                >
+                  <span
+                    className={`material-symbols-outlined text-[18px] mt-0.5 shrink-0 ${
+                      selected ? 'text-primary' : 'text-on-surface-variant'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {persona.icon}
+                  </span>
+                  <div className="flex flex-col min-w-0">
+                    <span className="font-label text-[13px] leading-[16px] font-semibold text-on-surface truncate">
+                      {persona.name}
+                    </span>
+                    <span className="font-mono text-[10px] leading-[14px] text-on-surface-variant truncate">
+                      {persona.badge}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          <p className="font-body text-[11px] leading-[15px] text-on-surface-variant">
+            {activePersona.description}
+          </p>
+        </div>
+
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant">
           <span className="font-label text-[12px] font-semibold text-on-surface-variant">
-            Voice Persona
+            Voice Sound
           </span>
           <select
-            aria-label="Jarvis voice persona"
+            aria-label="Underlying voice sound"
             value={config.voiceName}
             onChange={(e) =>
               onChange({ ...config, voiceName: e.target.value as TtsVoiceName })
             }
-            className="rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-primary focus:border-primary focus:outline-none cursor-pointer"
+            className="max-w-[190px] rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-primary focus:border-primary focus:outline-none cursor-pointer truncate"
           >
-            {TTS_VOICES.map((voice) => (
-              <option key={voice} value={voice}>
-                {voice}
+            {TTS_VOICE_OPTIONS.map((voice) => (
+              <option key={voice.value} value={voice.value}>
+                {voice.label}
               </option>
             ))}
           </select>
@@ -113,7 +181,7 @@ export function VoiceGestureCard({
             Language
           </span>
           <select
-            aria-label="Jarvis language"
+            aria-label="Assistant language"
             value={config.language}
             onChange={(e) =>
               onChange({
@@ -121,7 +189,7 @@ export function VoiceGestureCard({
                 language: e.target.value as JarvisLanguageCode,
               })
             }
-            className="max-w-[180px] rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-primary focus:border-primary focus:outline-none cursor-pointer truncate"
+            className="max-w-[190px] rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-primary focus:border-primary focus:outline-none cursor-pointer truncate"
           >
             {LANGUAGE_OPTIONS.map((opt) => (
               <option key={opt.code} value={opt.code}>
@@ -137,12 +205,13 @@ export function VoiceGestureCard({
               Humor &amp; Tone
             </span>
             <select
-              aria-label="Jarvis humor and tone"
-              value={config.humorStyle}
+              aria-label="Humor and tone"
+              value={isPureAi ? 'classic' : config.humorStyle}
+              disabled={isPureAi}
               onChange={(e) =>
                 onChange({ ...config, humorStyle: e.target.value as HumorStyle })
               }
-              className="rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-primary focus:border-primary focus:outline-none cursor-pointer"
+              className="rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-primary focus:border-primary focus:outline-none cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
             >
               {HUMOR_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -152,13 +221,15 @@ export function VoiceGestureCard({
             </select>
           </div>
           <span className="font-body text-[11px] leading-[15px] text-on-surface-variant">
-            {activeHumor.description}
+            {isPureAi
+              ? 'Friday stays strictly objective and purely functional.'
+              : activeHumor.description}
           </span>
         </div>
 
         <label className="flex flex-col gap-1 pt-2 border-t border-outline-variant">
           <span className="font-label text-[12px] font-semibold text-on-surface-variant">
-            Custom Humor / Voice Style
+            Custom Style Note
           </span>
           <input
             type="text"
@@ -189,14 +260,14 @@ export function VoiceGestureCard({
                 customGreeting: e.target.value.slice(0, 160),
               })
             }
-            placeholder="e.g. At your service, boss! What's first?"
+            placeholder={`e.g. ${activePersona.name} online. What's first?`}
             className="w-full rounded-lg bg-surface-container-lowest border border-outline-variant px-3 py-1.5 font-body text-[12px] leading-[18px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
           />
         </label>
 
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant">
           <span className="font-body text-[11px] leading-[15px] text-on-surface-variant">
-            &ldquo;Wake up Jarvis&rdquo; greets &middot; &ldquo;Jarvis goodbye&rdquo; turns mic off
+            &ldquo;Wake up {activePersona.name}&rdquo; greets &middot; &ldquo;{activePersona.name} goodbye&rdquo; shuts mic off
           </span>
           {onTestVoice && (
             <button
@@ -221,7 +292,9 @@ export function VoiceGestureCard({
             Capture Mode
           </span>
           <span className="font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium text-primary">
-            {config.captureMode}
+            {config.captureMode === 'Wake "Jarvis"'
+              ? `Wake "${activePersona.name}"`
+              : config.captureMode}
           </span>
         </div>
         <div

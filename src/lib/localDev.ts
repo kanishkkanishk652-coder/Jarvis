@@ -60,7 +60,14 @@ export function loadLocalDevWorkspace(): LocalDevWorkspaceState {
       focusShield:
         typeof parsed.focusShield === 'boolean' ? parsed.focusShield : true,
       voiceConfig: parsed.voiceConfig
-        ? { ...INITIAL_VOICE_CONFIG, ...parsed.voiceConfig }
+        ? {
+            ...INITIAL_VOICE_CONFIG,
+            ...parsed.voiceConfig,
+            voiceName:
+              !parsed.voiceConfig.persona && parsed.voiceConfig.voiceName === 'Kore'
+                ? 'Charon'
+                : (parsed.voiceConfig.voiceName ?? INITIAL_VOICE_CONFIG.voiceName),
+          }
         : INITIAL_VOICE_CONFIG,
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],

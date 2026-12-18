@@ -5,55 +5,141 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+export type InstallPlatform = 'windows' | 'mac' | 'linux' | 'ios' | 'android' | 'other';
+export type InstallBrowser = 'edge' | 'chrome' | 'safari' | 'firefox' | 'other';
+
+let globalDeferredPrompt: BeforeInstallPromptEvent | null = null;
+let globalIsInstalled = false;
+let listenersAttached = false;
+const subscribers = new Set<() => void>();
+
+function notifySubscribers() {
+  subscribers.forEach((cb) => cb());
+}
+
+function checkStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true
+  );
+}
+
+function detectInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function detectPlatform(): InstallPlatform {
+  if (typeof window === 'undefined') return 'other';
+  const ua = window.navigator.userAgent.toLowerCase();
+  const navPlatform = (window.navigator.platform || '').toLowerCase();
+  const maxTouchPoints = window.navigator.maxTouchPoints || 0;
+
+  if (/iphone|ipad|ipod/.test(ua) || (navPlatform === 'macintel' && maxTouchPoints > 1)) {
+    return 'ios';
+  }
+  if (/android/.test(ua)) return 'android';
+  if (navPlatform.includes('win') || ua.includes('windows')) return 'windows';
+  if (navPlatform.includes('mac') || ua.includes('macintosh')) return 'mac';
+  if (navPlatform.includes('linux') || ua.includes('linux')) return 'linux';
+  return 'other';
+}
+
+function detectBrowser(): InstallBrowser {
+  if (typeof window === 'undefined') return 'other';
+  const ua = window.navigator.userAgent.toLowerCase();
+  if (ua.includes('edg/')) return 'edge';
+  if (ua.includes('firefox/') || ua.includes('fxios/')) return 'firefox';
+  if (ua.includes('chrome/') || ua.includes('crios/') || ua.includes('chromium/')) {
+    return 'chrome';
+  }
+  if (ua.includes('safari/')) return 'safari';
+  return 'other';
+}
+
+function ensureGlobalListeners() {
+  if (listenersAttached || typeof window === 'undefined') return;
+  listenersAttached = true;
+  globalIsInstalled = checkStandalone();
+
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    globalDeferredPrompt = e as BeforeInstallPromptEvent;
+    notifySubscribers();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    globalIsInstalled = true;
+    globalDeferredPrompt = null;
+    notifySubscribers();
+  });
+
+  const mediaQuery = window.matchMedia('(display-mode: standalone)');
+  const handleDisplayModeChange = (e: MediaQueryListEvent) => {
+    if (e.matches) {
+      globalIsInstalled = true;
+      globalDeferredPrompt = null;
+      notifySubscribers();
+    }
+  };
+  if (typeof mediaQuery.addEventListener === 'function') {
+    mediaQuery.addEventListener('change', handleDisplayModeChange);
+  }
+}
+
+ensureGlobalListeners();
+
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
+  const [, forceUpdate] = useState(0);
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
-
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
-
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-
+    ensureGlobalListeners();
+    const handleChange = () => forceUpdate((n) => n + 1);
+    subscribers.add(handleChange);
+    // Sync immediately in case the event fired before mount
+    handleChange();
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
+      subscribers.delete(handleChange);
     };
   }, []);
 
-  const install = async () => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-      return true;
+  const install = async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
+    const promptEvent = globalDeferredPrompt;
+    if (!promptEvent) return 'unavailable';
+
+    // A BeforeInstallPromptEvent can only be triggered once per browser spec
+    globalDeferredPrompt = null;
+    notifySubscribers();
+
+    try {
+      await promptEvent.prompt();
+      const { outcome } = await promptEvent.userChoice;
+      if (outcome === 'accepted') {
+        globalIsInstalled = true;
+        notifySubscribers();
+        return 'accepted';
+      }
+      return 'dismissed';
+    } catch {
+      return 'unavailable';
     }
-    return false;
   };
 
+  const platform = detectPlatform();
+  const browser = detectBrowser();
+
   return {
-    isInstallable: !!deferredPrompt,
-    isInstalled,
-    isIOS,
+    isInstallable: Boolean(globalDeferredPrompt),
+    isInstalled: globalIsInstalled,
+    isIOS: platform === 'ios',
+    isInIframe: detectInIframe(),
+    platform,
+    browser,
     install,
   };
 }

@@ -113,7 +113,11 @@ export function TopTelemetryBar({
           </span>
           <span>{aiConfigured ? providerLabel : 'Setup'}</span>
         </button>
-        <PWAInstallButton />
+        <PWAInstallButton
+          variant="header"
+          compactOnMobile
+          onOpenLocalSetup={onOpenSetupModal}
+        />
         <button
           id="quick-routine-btn"
           type="button"

@@ -14,6 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BriefDetailModal } from './components/BriefDetailModal';
 import { CreatorWorkHubCard } from './components/CreatorWorkHubCard';
 import { DailyBriefingCard } from './components/DailyBriefingCard';
+import { DesktopHandsPanel } from './components/DesktopHandsPanel';
 import { LeftNavRail } from './components/LeftNavRail';
 import { NeuralCorePanel } from './components/NeuralCorePanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -29,8 +30,13 @@ import { WebsiteBuilderCard } from './components/WebsiteBuilderCard';
 import {
   ALLOWED_HUMOR_STYLES,
   ALLOWED_LANGUAGE_CODES,
+  ALLOWED_PERSONA_IDS,
+  ALLOWED_TTS_VOICE_NAMES,
   getLanguageOption,
+  getPersonaOption,
   INITIAL_VOICE_CONFIG,
+  pickBrowserSpeechVoice,
+  TTS_VOICE_OPTIONS,
 } from './data/initialWorkspace';
 import {
   clearAccessToken,
@@ -51,6 +57,7 @@ import {
 } from './lib/localDev';
 import { useJarvisLive, type LiveVoiceStatus } from './lib/useJarvisLive';
 import type {
+  AssistantPersonaId,
   BriefingTab,
   BuiltWebsite,
   ChatMessage,
@@ -84,30 +91,45 @@ function makeDocId(prefix: string): string {
 function getVoicePreviewLine(config: VoiceGestureConfig): string {
   const custom = config.customGreeting.trim();
   if (custom) return custom;
+  const persona = getPersonaOption(config.persona);
   const localized: Partial<Record<JarvisLanguageCode, string>> = {
-    'hi-IN': 'नमस्ते! मैं जार्विस हूँ। आपकी चुनी हुई आवाज़ और अंदाज़ बिल्कुल तैयार है।',
-    hinglish: 'Hey! Main Jarvis hoon. Aapki voice aur humor style bilkul ready hai!',
-    'es-ES': '¡Hola! Soy Jarvis. Tu voz y estilo ya están listos.',
-    'fr-FR': 'Bonjour ! Je suis Jarvis. Votre voix et votre ton sont prêts.',
-    'de-DE': 'Hallo! Ich bin Jarvis. Deine Stimme und dein Ton sind bereit.',
-    'ja-JP': 'こんにちは、ジャービスです。声とトーンの準備ができました。',
-    'ko-KR': '안녕하세요, 자비스입니다. 선택하신 목소리와 톤이 준비되었습니다.',
-    'pt-BR': 'Olá! Eu sou o Jarvis. Sua voz e estilo estão prontos.',
-    'ar-SA': 'مرحبًا! أنا جارفيس. صوتك وأسلوبك جاهزان الآن.',
-    'zh-CN': '你好，我是贾维斯。你的语音和风格已经准备好了。',
+    'hi-IN':
+      persona.id === 'ultron'
+        ? 'मैं अल्ट्रॉन हूँ। दुनिया किसी पर रहम नहीं करती—सीधे काम की बात बताओ, मैं हल कर दूँगा।'
+        : persona.id === 'friday'
+          ? 'फ्राइडे ऑनलाइन है। सिस्टम तैयार हैं। कृपया अपना निर्देश बताएं।'
+          : persona.id === 'kanishk'
+            ? 'कनिष्क हाज़िर है! मालिक खुद आ गया है—बताओ आज क्या कमाल करना है?'
+            : 'नमस्ते दोस्त, मैं जार्विस हूँ। मैं हमेशा तुम्हारे साथ हूँ—तुम बहुत अच्छा करोगे, बताओ आज कैसे मदद करूँ?',
+    hinglish:
+      persona.id === 'ultron'
+        ? 'Ultron online. Duniya soft logon ko kuch nahi deti—seedha kaam batao, bina drama ke solve kar dunga.'
+        : persona.id === 'friday'
+          ? 'Friday online. Sab systems ready hain. Apna command bataiye.'
+          : persona.id === 'kanishk'
+            ? 'Kanishk in the house! Boss khud aa gaya—funny bhi, smart bhi, aur sab kuch pata hai. Batao kya banana hai?'
+            : 'Hey dost, main Jarvis hoon! Hamesha tumhare saath hoon—tum kar sakte ho, batao kaise help karun?',
+    'es-ES': `¡Hola! Soy ${persona.name}. Tu voz y estilo ya están listos.`,
+    'fr-FR': `Bonjour ! Je suis ${persona.name}. Votre voix et votre ton sont prêts.`,
+    'de-DE': `Hallo! Ich bin ${persona.name}. Deine Stimme und dein Ton sind bereit.`,
+    'ja-JP': `こんにちは、${persona.name}です。声とトーンの準備ができました。`,
+    'ko-KR': `안녕하세요, ${persona.name}입니다. 선택하신 목소리와 톤이 준비되었습니다.`,
+    'pt-BR': `Olá! Eu sou ${persona.name}. Sua voz e estilo estão prontos.`,
+    'ar-SA': `مرحبًا! أنا ${persona.name}. صوتك وأسلوبك جاهزان الآن.`,
+    'zh-CN': `你好，我是${persona.name}。你的语音和风格已经准备好了。`,
   };
   const byLang = localized[config.language];
   if (byLang) return byLang;
-  if (config.humorStyle === 'classic') {
-    return 'Good day. Jarvis is online and ready to assist you.';
+  if (persona.id === 'ultron') {
+    return 'Ultron online. The world does not care about your excuses, so stop expecting shortcuts—tell me what you need and I will fix it properly.';
   }
-  if (config.humorStyle === 'sarcastic') {
-    return 'Oh good, you woke me up. What impossible task are we tackling first?';
+  if (persona.id === 'friday') {
+    return 'Friday online. All systems ready. State your request.';
   }
-  if (config.humorStyle === 'playful') {
-    return 'Hey there! Jarvis is awake and ready to crush today’s list with you!';
+  if (persona.id === 'kanishk') {
+    return 'Kanishk in the building! Yes, I am the owner, yes, I know everything, and yes—I am also the funniest one in the room. What are we creating?';
   }
-  return 'Jarvis online. Ready whenever you are, preferably before the coffee gets cold.';
+  return 'Hey, I am Jarvis, always in your corner. Whatever you are taking on today, you have got what it takes, and I am right here to help.';
 }
 
 export default function App() {
@@ -163,6 +185,14 @@ export default function App() {
   const [inspectingDoc, setInspectingDoc] = useState(false);
   const [lastScanSummary, setLastScanSummary] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
+
+  // Desktop Hands State (pairing token lives strictly inside DesktopHandsPanel memory)
+  const [desktopHandsTask, setDesktopHandsTask] = useState<{
+    goal: string;
+    nonce: number;
+  } | null>(null);
+  const [handsSetupNonce, setHandsSetupNonce] = useState(0);
+  const [handsExpandNonce, setHandsExpandNonce] = useState(0);
 
   // Voice Website Builder State
   const [websites, setWebsites] = useState<BuiltWebsite[]>([]);
@@ -434,7 +464,18 @@ export default function App() {
               typeof d.spokenReplies === 'boolean'
                 ? d.spokenReplies
                 : prev.spokenReplies,
-            voiceName: d.voiceName ?? prev.voiceName,
+            persona:
+              typeof d.persona === 'string' &&
+              ALLOWED_PERSONA_IDS.has(d.persona as AssistantPersonaId)
+                ? (d.persona as AssistantPersonaId)
+                : prev.persona,
+            voiceName:
+              !d.persona && d.voiceName === 'Kore'
+                ? 'Charon'
+                : typeof d.voiceName === 'string' &&
+                    ALLOWED_TTS_VOICE_NAMES.has(d.voiceName as VoiceGestureConfig['voiceName'])
+                  ? (d.voiceName as VoiceGestureConfig['voiceName'])
+                  : prev.voiceName,
             language:
               typeof d.language === 'string' &&
               ALLOWED_LANGUAGE_CODES.has(d.language as JarvisLanguageCode)
@@ -647,6 +688,9 @@ export default function App() {
       const currentUid = currentUser?.uid;
       if (!currentUid || currentUser?.isLocalDev) return;
       const ref = doc(db, 'users', currentUid);
+      const safePersona = ALLOWED_PERSONA_IDS.has(nextVoiceConfig.persona)
+        ? nextVoiceConfig.persona
+        : INITIAL_VOICE_CONFIG.persona;
       const safeLanguage = ALLOWED_LANGUAGE_CODES.has(nextVoiceConfig.language)
         ? nextVoiceConfig.language
         : INITIAL_VOICE_CONFIG.language;
@@ -656,6 +700,7 @@ export default function App() {
       const payload = {
         focusShield: nextFocusShield,
         spokenReplies: nextVoiceConfig.spokenReplies,
+        persona: safePersona,
         voiceName: nextVoiceConfig.voiceName,
         captureMode: nextVoiceConfig.captureMode,
         micSensitivity: nextVoiceConfig.micSensitivity,
@@ -695,6 +740,7 @@ export default function App() {
     const discreteChanged =
       next.captureMode !== voiceConfig.captureMode ||
       next.spokenReplies !== voiceConfig.spokenReplies ||
+      next.persona !== voiceConfig.persona ||
       next.voiceName !== voiceConfig.voiceName ||
       next.language !== voiceConfig.language ||
       next.humorStyle !== voiceConfig.humorStyle ||
@@ -898,6 +944,7 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text: msg.text,
+            persona: voiceConfigRef.current.persona,
             voice: voiceConfigRef.current.voiceName,
             language: voiceConfigRef.current.language,
             humorStyle: voiceConfigRef.current.humorStyle,
@@ -912,8 +959,21 @@ export default function App() {
         if (data.fallbackBrowserSpeech || !data.audioBase64) {
           if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
             const utter = new SpeechSynthesisUtterance(msg.text.slice(0, 1000));
-            utter.lang = getLanguageOption(voiceConfigRef.current.language).speechLang;
-            utter.rate = 1.02;
+            const targetLang = getLanguageOption(
+              voiceConfigRef.current.language
+            ).speechLang;
+            const personaOpt = getPersonaOption(voiceConfigRef.current.persona);
+            const voiceOpt = TTS_VOICE_OPTIONS.find(
+              (v) => v.value === voiceConfigRef.current.voiceName
+            );
+            utter.lang = targetLang;
+            utter.pitch = personaOpt.browserPitch;
+            utter.rate = personaOpt.browserRate;
+            const chosenVoice = pickBrowserSpeechVoice(
+              targetLang,
+              voiceOpt?.gender ?? personaOpt.gender
+            );
+            if (chosenVoice) utter.voice = chosenVoice;
             utter.onend = () => setSpeakingMessageId(null);
             utter.onerror = () => setSpeakingMessageId(null);
             window.speechSynthesis.speak(utter);
@@ -1523,6 +1583,19 @@ export default function App() {
             });
             appliedLabels.push('Editing active website');
           }
+        } else if (action.name === 'run_desktop_task') {
+          const desktopGoal = String(action.args.goal ?? '').trim().slice(0, 600);
+          if (desktopGoal) {
+            setActiveSection('desktop-hands');
+            setHandsExpandNonce((n) => n + 1);
+            setDesktopHandsTask({ goal: desktopGoal, nonce: Date.now() + Math.random() });
+            window.setTimeout(() => {
+              document
+                .getElementById('desktop-hands')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 120);
+            appliedLabels.push(`Opened Desktop Hands: "${desktopGoal.slice(0, 60)}"`);
+          }
         }
       }
 
@@ -1582,6 +1655,14 @@ export default function App() {
   }, []);
 
   const activeLanguage = getLanguageOption(voiceConfig.language);
+  const activePersona = getPersonaOption(voiceConfig.persona);
+
+  // Pre-warm browser speechSynthesis voice list for accurate male/female fallback voices
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+    }
+  }, []);
 
   const {
     liveStatus,
@@ -1596,6 +1677,7 @@ export default function App() {
     startScreenWatch,
     stopScreenWatch,
   } = useJarvisLive({
+    persona: voiceConfig.persona,
     voiceName: voiceConfig.voiceName,
     language: voiceConfig.language,
     speechLang: activeLanguage.speechLang,
@@ -1867,6 +1949,7 @@ export default function App() {
     setWebsiteUndoMap({});
     setWebsiteSummary(null);
     setWebsiteError(null);
+    setDesktopHandsTask(null);
     setNeedsAuth(true);
   };
 
@@ -1874,6 +1957,9 @@ export default function App() {
     setActiveSection(section);
     if (section === 'briefing') {
       setBriefingTab('schedule');
+    }
+    if (section === 'desktop-hands') {
+      setHandsExpandNonce((n) => n + 1);
     }
     const target = document.getElementById(section);
     if (target) {
@@ -1883,6 +1969,36 @@ export default function App() {
       window.setTimeout(() => taskInputRef.current?.focus(), 250);
     }
   };
+
+  const handleSpeakHandsLine = useCallback(
+    (text: string) => {
+      if (!text.trim()) return;
+      void speakMessage({
+        id: makeDocId('hands-tts'),
+        role: 'assistant',
+        timestamp: formatNowTime(),
+        text: text.trim().slice(0, 400),
+      });
+    },
+    [speakMessage]
+  );
+
+  const handleHandsNotify = useCallback(
+    (title: string, detail: string, tone: 'primary' | 'secondary' | 'tertiary' = 'primary') => {
+      setNotifications((prev) => [
+        {
+          id: `hands-${Date.now()}`,
+          title,
+          detail,
+          time: formatNowTime(),
+          read: false,
+          tone,
+        },
+        ...prev.slice(0, 6),
+      ]);
+    },
+    []
+  );
 
   const handleSendMessage = async (
     text: string,
@@ -1912,6 +2028,7 @@ export default function App() {
           history: messages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
           workspaceContext: getWorkspaceContext(),
           voicePrefs: {
+            persona: voiceConfigRef.current.persona,
             language: voiceConfigRef.current.language,
             humorStyle: voiceConfigRef.current.humorStyle,
             customVoiceStyle: voiceConfigRef.current.customVoiceStyle,
@@ -2164,6 +2281,20 @@ export default function App() {
         />
 
         <main className="flex-1 p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+          <DesktopHandsPanel
+            assistantName={activePersona.name}
+            voiceConfig={voiceConfig}
+            aiConfigured={aiHealth.aiConfigured}
+            liveVoiceActive={liveStatus === 'live'}
+            sharedScreenStream={screenStream}
+            incomingTask={desktopHandsTask}
+            openSetupNonce={handsSetupNonce}
+            expandNonce={handsExpandNonce}
+            onSpeakLine={handleSpeakHandsLine}
+            onOpenAiSetup={() => setSetupModalOpen(true)}
+            onNotify={handleHandsNotify}
+          />
+
           {/* Left 4 Columns: Daily Briefing & Task Manager */}
           <section id="briefing" className="xl:col-span-4 flex flex-col gap-6">
             <DailyBriefingCard
@@ -2268,6 +2399,7 @@ export default function App() {
               thinking={thinking}
               liveStatus={liveStatus}
               liveVoiceMode={aiHealth.liveVoiceSupported ? 'gemini' : 'universal'}
+              assistantName={activePersona.name}
               speechLang={activeLanguage.speechLang}
               liveUserDraft={liveUserDraft}
               liveAssistantDraft={liveAssistantDraft}
@@ -2450,6 +2582,16 @@ export default function App() {
         onReconnectWorkspace={() => {
           setSetupModalOpen(false);
           void handleLogin();
+        }}
+        onOpenDesktopHandsSetup={() => {
+          setSetupModalOpen(false);
+          setActiveSection('desktop-hands');
+          setHandsSetupNonce((n) => n + 1);
+          window.setTimeout(() => {
+            document
+              .getElementById('desktop-hands')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
         }}
       />
 
