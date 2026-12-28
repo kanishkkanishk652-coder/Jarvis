@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+.jarvis-vault*
+*.enc.json
+

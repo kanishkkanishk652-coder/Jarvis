@@ -190,6 +190,32 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidWorkPlatform(p) {
+      return p is string && p in ['instagram', 'youtube', 'facebook', 'linkedin', 'x', 'pinterest', 'threads', 'work'];
+    }
+
+    function isValidSocialPlatform(p) {
+      return p is string && p in ['instagram', 'youtube', 'facebook', 'linkedin', 'x', 'pinterest', 'threads'];
+    }
+
+    function isValidHttpUrl(url) {
+      return url is string && url.size() >= 8 && url.size() <= 2048 && url.matches('^https?://[^\\s]+$');
+    }
+
+    function isValidVideoValidationMap(v) {
+      return v is map
+        && v.keys().hasAll(['passed', 'checkedAt', 'errors', 'warnings'])
+        && v.keys().hasOnly(['passed', 'checkedAt', 'platform', 'targetFormat', 'errors', 'warnings', 'detected', 'recommendedPreset'])
+        && v.passed is bool
+        && v.checkedAt is string && v.checkedAt.size() >= 1 && v.checkedAt.size() <= 64
+        && (!('platform' in v) || isValidSocialPlatform(v.platform))
+        && (!('targetFormat' in v) || (v.targetFormat is string && v.targetFormat.size() <= 40))
+        && v.errors is list && v.errors.size() <= 12 && (v.errors.size() == 0 || v.errors[0] is string)
+        && v.warnings is list && v.warnings.size() <= 12 && (v.warnings.size() == 0 || v.warnings[0] is string)
+        && (!('detected' in v) || v.detected is map)
+        && (!('recommendedPreset' in v) || (v.recommendedPreset is string && v.recommendedPreset.size() <= 120));
+    }
+
     function isValidWorkItem(data) {
       return data.keys().hasAll([
           'ownerId',
@@ -210,13 +236,25 @@ service cloud.firestore {
           'content',
           'tags',
           'status',
+          'mediaAssets',
+          'platformVariants',
+          'publishingJobs',
+          'connectedAccountId',
+          'scheduledAt',
+          'approvedAt',
+          'publishedAt',
+          'externalPostId',
+          'externalPostUrl',
+          'technicalValidation',
+          'derivativeAssetIds',
+          'thumbnailAssetId',
+          'subtitleAssetId',
           'createdAt',
           'updatedAt'
         ])
         && data.ownerId is string
         && data.ownerId == request.auth.uid
-        && data.platform is string
-        && data.platform in ['instagram', 'youtube', 'work']
+        && isValidWorkPlatform(data.platform)
         && data.format is string
         && data.format.size() >= 1
         && data.format.size() <= 40
@@ -229,6 +267,252 @@ service cloud.firestore {
         && data.tags.size() <= 300
         && data.status is string
         && data.status in ['idea', 'drafted', 'ready', 'published']
+        && (!('mediaAssets' in data) || (
+          data.mediaAssets is list
+          && data.mediaAssets.size() <= 10
+          && (data.mediaAssets.size() == 0 || data.mediaAssets[0] is map)
+        ))
+        && (!('platformVariants' in data) || (
+          data.platformVariants is list
+          && data.platformVariants.size() <= 10
+          && (data.platformVariants.size() == 0 || data.platformVariants[0] is map)
+        ))
+        && (!('publishingJobs' in data) || (
+          data.publishingJobs is list
+          && data.publishingJobs.size() <= 10
+          && (data.publishingJobs.size() == 0 || data.publishingJobs[0] is map)
+        ))
+        && (!('connectedAccountId' in data) || isValidId(data.connectedAccountId))
+        && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 64))
+        && (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 64))
+        && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 64))
+        && (!('externalPostId' in data) || (data.externalPostId is string && data.externalPostId.size() <= 128))
+        && (!('externalPostUrl' in data) || isValidHttpUrl(data.externalPostUrl))
+        && (!('technicalValidation' in data) || isValidVideoValidationMap(data.technicalValidation))
+        && (!('derivativeAssetIds' in data) || (
+          data.derivativeAssetIds is list
+          && data.derivativeAssetIds.size() <= 20
+          && (data.derivativeAssetIds.size() == 0 || data.derivativeAssetIds[0] is string)
+        ))
+        && (!('thumbnailAssetId' in data) || isValidId(data.thumbnailAssetId))
+        && (!('subtitleAssetId' in data) || isValidId(data.subtitleAssetId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSocialAccount(data) {
+      return data.keys().hasAll(['ownerId', 'platform', 'handle', 'displayName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'platform',
+          'handle',
+          'displayName',
+          'status',
+          'externalAccountId',
+          'profileUrl',
+          'avatarUrl',
+          'scopes',
+          'capabilities',
+          'tokenExpiresAt',
+          'connectedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && isValidSocialPlatform(data.platform)
+        && data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 120
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160
+        && data.status is string && data.status in ['connected', 'disconnected', 'expired', 'pending_review']
+        && (!('externalAccountId' in data) || (data.externalAccountId is string && data.externalAccountId.size() <= 128))
+        && (!('profileUrl' in data) || isValidHttpUrl(data.profileUrl))
+        && (!('avatarUrl' in data) || isValidHttpUrl(data.avatarUrl))
+        && (!('scopes' in data) || (data.scopes is list && data.scopes.size() <= 20 && (data.scopes.size() == 0 || data.scopes[0] is string)))
+        && (!('capabilities' in data) || data.capabilities is map)
+        && (!('tokenExpiresAt' in data) || (data.tokenExpiresAt is string && data.tokenExpiresAt.size() <= 64))
+        && (!('connectedAt' in data) || (data.connectedAt is string && data.connectedAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['ownerId', 'kind', 'storage', 'fileName', 'mimeType', 'sizeBytes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'workItemId',
+          'kind',
+          'storage',
+          'assetRole',
+          'fileName',
+          'originalFileName',
+          'mimeType',
+          'sizeBytes',
+          'storagePath',
+          'downloadUrl',
+          'localKey',
+          'checksum',
+          'width',
+          'height',
+          'durationSec',
+          'videoMetadata',
+          'technicalValidation',
+          'isDerivative',
+          'sourceAssetId',
+          'derivativeAssetIds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && (!('workItemId' in data) || isValidId(data.workItemId))
+        && data.kind is string && data.kind in ['video', 'image', 'audio', 'subtitle', 'thumbnail', 'document']
+        && data.storage is string && data.storage in ['local_indexeddb', 'firebase_storage', 'external_url']
+        && (!('assetRole' in data) || (data.assetRole is string && data.assetRole in ['original', 'converted', 'thumbnail', 'cover', 'subtitle', 'generated']))
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240
+        && (!('originalFileName' in data) || (data.originalFileName is string && data.originalFileName.size() >= 1 && data.originalFileName.size() <= 240))
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
+        && data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 524288000
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 512))
+        && (!('downloadUrl' in data) || isValidHttpUrl(data.downloadUrl))
+        && (!('localKey' in data) || (data.localKey is string && data.localKey.size() <= 240))
+        && (!('checksum' in data) || (data.checksum is string && data.checksum.size() <= 128))
+        && (!('width' in data) || (data.width is number && data.width >= 1 && data.width <= 16384))
+        && (!('height' in data) || (data.height is number && data.height >= 1 && data.height <= 16384))
+        && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400))
+        && (!('videoMetadata' in data) || data.videoMetadata is map)
+        && (!('technicalValidation' in data) || isValidVideoValidationMap(data.technicalValidation))
+        && (!('isDerivative' in data) || data.isDerivative is bool)
+        && (!('sourceAssetId' in data) || isValidId(data.sourceAssetId))
+        && (!('derivativeAssetIds' in data) || (
+          data.derivativeAssetIds is list
+          && data.derivativeAssetIds.size() <= 20
+          && (data.derivativeAssetIds.size() == 0 || data.derivativeAssetIds[0] is string)
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPublishingJob(data) {
+      return data.keys().hasAll(['ownerId', 'platform', 'status', 'attempts', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'workItemId',
+          'platform',
+          'variantId',
+          'connectedAccountId',
+          'status',
+          'mode',
+          'scheduledAt',
+          'startedAt',
+          'completedAt',
+          'attempts',
+          'maxAttempts',
+          'lastError',
+          'externalPostId',
+          'externalPostUrl',
+          'approvedAt',
+          'idempotencyKey',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && (!('workItemId' in data) || isValidId(data.workItemId))
+        && isValidSocialPlatform(data.platform)
+        && (!('variantId' in data) || isValidId(data.variantId))
+        && (!('connectedAccountId' in data) || isValidId(data.connectedAccountId))
+        && data.status is string && data.status in ['draft', 'queued', 'scheduled', 'publishing', 'published', 'failed', 'cancelled', 'needs_approval']
+        && (!('mode' in data) || (data.mode is string && data.mode in ['api', 'assisted_bridge', 'manual']))
+        && (!('scheduledAt' in data) || (data.scheduledAt is string && data.scheduledAt.size() <= 64))
+        && (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 64))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && data.attempts is number && data.attempts >= 0 && data.attempts <= 100
+        && (!('maxAttempts' in data) || (data.maxAttempts is number && data.maxAttempts >= 1 && data.maxAttempts <= 20))
+        && (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 400))
+        && (!('externalPostId' in data) || (data.externalPostId is string && data.externalPostId.size() <= 128))
+        && (!('externalPostUrl' in data) || isValidHttpUrl(data.externalPostUrl))
+        && (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 64))
+        && (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSocialCampaign(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'status', 'platforms', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'description',
+          'objective',
+          'status',
+          'platforms',
+          'workItemIds',
+          'startDate',
+          'endDate',
+          'tags',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && (!('objective' in data) || (data.objective is string && data.objective.size() <= 240))
+        && data.status is string && data.status in ['planning', 'active', 'paused', 'completed']
+        && data.platforms is list && data.platforms.size() <= 8 && (data.platforms.size() == 0 || isValidWorkPlatform(data.platforms[0]))
+        && (!('workItemIds' in data) || (data.workItemIds is list && data.workItemIds.size() <= 100 && (data.workItemIds.size() == 0 || data.workItemIds[0] is string)))
+        && (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 64))
+        && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 64))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 20 && (data.tags.size() == 0 || data.tags[0] is string)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSocialAnalytics(data) {
+      return data.keys().hasAll(['ownerId', 'platform', 'capturedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'workItemId',
+          'platform',
+          'externalPostId',
+          'period',
+          'impressions',
+          'reach',
+          'views',
+          'likes',
+          'comments',
+          'shares',
+          'saves',
+          'clicks',
+          'watchTimeSec',
+          'avgViewDurationSec',
+          'engagementRate',
+          'followerDelta',
+          'capturedAt',
+          'source',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && (!('workItemId' in data) || isValidId(data.workItemId))
+        && isValidSocialPlatform(data.platform)
+        && (!('externalPostId' in data) || (data.externalPostId is string && data.externalPostId.size() <= 128))
+        && (!('period' in data) || (data.period is string && data.period in ['lifetime', '24h', '7d', '30d', 'custom']))
+        && (!('impressions' in data) || (data.impressions is number && data.impressions >= 0))
+        && (!('reach' in data) || (data.reach is number && data.reach >= 0))
+        && (!('views' in data) || (data.views is number && data.views >= 0))
+        && (!('likes' in data) || (data.likes is number && data.likes >= 0))
+        && (!('comments' in data) || (data.comments is number && data.comments >= 0))
+        && (!('shares' in data) || (data.shares is number && data.shares >= 0))
+        && (!('saves' in data) || (data.saves is number && data.saves >= 0))
+        && (!('clicks' in data) || (data.clicks is number && data.clicks >= 0))
+        && (!('watchTimeSec' in data) || (data.watchTimeSec is number && data.watchTimeSec >= 0))
+        && (!('avgViewDurationSec' in data) || (data.avgViewDurationSec is number && data.avgViewDurationSec >= 0))
+        && (!('engagementRate' in data) || (data.engagementRate is number && data.engagementRate >= 0 && data.engagementRate <= 1000))
+        && (!('followerDelta' in data) || data.followerDelta is number)
+        && data.capturedAt is string && data.capturedAt.size() >= 1 && data.capturedAt.size() <= 64
+        && (!('source' in data) || (data.source is string && data.source in ['api', 'manual']))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
@@ -478,6 +762,19 @@ service cloud.firestore {
             'content',
             'tags',
             'status',
+            'mediaAssets',
+            'platformVariants',
+            'publishingJobs',
+            'connectedAccountId',
+            'scheduledAt',
+            'approvedAt',
+            'publishedAt',
+            'externalPostId',
+            'externalPostUrl',
+            'technicalValidation',
+            'derivativeAssetIds',
+            'thumbnailAssetId',
+            'subtitleAssetId',
             'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
@@ -553,6 +850,188 @@ service cloud.firestore {
             'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(workflowId) && isOwner(userId);
+      }
+
+      match /socialAccounts/{accountId} {
+        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(accountId)
+          && isOwner(userId)
+          && isValidSocialAccount(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(accountId)
+          && isOwner(userId)
+          && isValidSocialAccount(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'platform',
+            'handle',
+            'displayName',
+            'status',
+            'externalAccountId',
+            'profileUrl',
+            'avatarUrl',
+            'scopes',
+            'capabilities',
+            'tokenExpiresAt',
+            'connectedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(accountId) && isOwner(userId);
+      }
+
+      match /mediaAssets/{assetId} {
+        allow get: if isValidId(userId) && isValidId(assetId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(assetId)
+          && isOwner(userId)
+          && isValidMediaAsset(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(assetId)
+          && isOwner(userId)
+          && isValidMediaAsset(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().storage == existing().storage
+          && incoming().mimeType == existing().mimeType
+          && incoming().sizeBytes == existing().sizeBytes
+          && (!('storagePath' in existing()) || incoming().storagePath == existing().storagePath)
+          && (!('originalFileName' in existing()) || incoming().originalFileName == existing().originalFileName)
+          && (!('isDerivative' in existing()) || incoming().isDerivative == existing().isDerivative)
+          && (!('sourceAssetId' in existing()) || incoming().sourceAssetId == existing().sourceAssetId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'workItemId',
+            'fileName',
+            'downloadUrl',
+            'technicalValidation',
+            'derivativeAssetIds',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(assetId) && isOwner(userId);
+      }
+
+      match /publishingJobs/{jobId} {
+        allow get: if isValidId(userId) && isValidId(jobId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(jobId)
+          && isOwner(userId)
+          && isValidPublishingJob(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(jobId)
+          && isOwner(userId)
+          && isValidPublishingJob(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'workItemId',
+            'platform',
+            'variantId',
+            'connectedAccountId',
+            'status',
+            'mode',
+            'scheduledAt',
+            'startedAt',
+            'completedAt',
+            'attempts',
+            'maxAttempts',
+            'lastError',
+            'externalPostId',
+            'externalPostUrl',
+            'approvedAt',
+            'idempotencyKey',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(jobId) && isOwner(userId);
+      }
+
+      match /socialCampaigns/{campaignId} {
+        allow get: if isValidId(userId) && isValidId(campaignId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(campaignId)
+          && isOwner(userId)
+          && isValidSocialCampaign(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(campaignId)
+          && isOwner(userId)
+          && isValidSocialCampaign(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'description',
+            'objective',
+            'status',
+            'platforms',
+            'workItemIds',
+            'startDate',
+            'endDate',
+            'tags',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(campaignId) && isOwner(userId);
+      }
+
+      match /socialAnalytics/{analyticsId} {
+        allow get: if isValidId(userId) && isValidId(analyticsId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(analyticsId)
+          && isOwner(userId)
+          && isValidSocialAnalytics(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(analyticsId)
+          && isOwner(userId)
+          && isValidSocialAnalytics(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'workItemId',
+            'platform',
+            'externalPostId',
+            'period',
+            'impressions',
+            'reach',
+            'views',
+            'likes',
+            'comments',
+            'shares',
+            'saves',
+            'clicks',
+            'watchTimeSec',
+            'avgViewDurationSec',
+            'engagementRate',
+            'followerDelta',
+            'capturedAt',
+            'source',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(analyticsId) && isOwner(userId);
+      }
+
+      // Stage 7.1: Control-plane state is authoritative in the authenticated server API
+      // (/api/jarvis/control-plane/*). Direct client writes are denied so clients cannot
+      // forge device state, task claims, approvals, completions, or revocations.
+      // Owner-only reads are preserved for future trusted server-side mirroring.
+      match /devices/{deviceId} {
+        allow get: if isValidId(userId) && isValidId(deviceId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create, update, delete: if false;
+      }
+
+      match /cloudTasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create, update, delete: if false;
       }
     }
   }

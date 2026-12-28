@@ -3,6 +3,8 @@ import {
   formatPlatformLabel,
   getBridgeRecordingStatus,
   REQUIRED_BRIDGE_VERSION,
+  saveSkillFromRecording,
+  SkillConflictError,
   startBridgeRecording,
   stopBridgeRecording,
 } from '../lib/desktopHands';
@@ -15,6 +17,7 @@ import type {
   RecordedCheckpoint,
   RecordedRawEvent,
   SavedWorkflow,
+  SkillVariableDef,
   WorkflowStep,
   WorkflowStepActionType,
 } from '../types/jarvis';
@@ -104,6 +107,8 @@ function rawEventsToSteps(
         targetLabel: defaultLabelForRaw(ev, i),
         x: ev.x,
         y: ev.y,
+        toX: (ev as RecordedRawEvent & { toX?: number }).toX,
+        toY: (ev as RecordedRawEvent & { toY?: number }).toY,
         text: ev.action === 'type_text' ? (isRedacted ? '' : ev.text ?? '') : undefined,
         pressEnter: ev.action === 'type_text' ? Boolean(ev.pressEnter) : undefined,
         key: ev.key,
@@ -163,6 +168,7 @@ interface DesktopHandsRecordViewProps {
     }
   ) => Promise<string | null>;
   onSwitchToWorkflows: () => void;
+  onSkillSaved?: () => void;
   onNotify: (title: string, detail: string, tone?: 'primary' | 'secondary' | 'tertiary') => void;
   onRecordingActiveChange?: (active: boolean) => void;
 }
@@ -181,6 +187,7 @@ export function DesktopHandsRecordView({
   onSaveWorkflow,
   onUpdateWorkflow,
   onSwitchToWorkflows,
+  onSkillSaved,
   onNotify,
   onRecordingActiveChange,
 }: DesktopHandsRecordViewProps) {
@@ -213,6 +220,17 @@ export function DesktopHandsRecordView({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dictating, setDictating] = useState(false);
+
+  // Direct Save as Skill panel state (0 AI calls)
+  const [skillPanelOpen, setSkillPanelOpen] = useState(false);
+  const [skillName, setSkillName] = useState('');
+  const [skillDesc, setSkillDesc] = useState('');
+  const [skillTriggers, setSkillTriggers] = useState('');
+  const [skillAliases, setSkillAliases] = useState('');
+  const [skillVars, setSkillVars] = useState('');
+  const [savingSkill, setSavingSkill] = useState(false);
+  const [skillOverwritePrompt, setSkillOverwritePrompt] = useState<string | null>(null);
+  const [skillSaveWarnings, setSkillSaveWarnings] = useState<string[]>([]);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const stoppingRef = useRef(false);
@@ -708,6 +726,98 @@ export function DesktopHandsRecordView({
     }
   };
 
+  const openSaveAsSkillPanel = () => {
+    setError(null);
+    setSkillOverwritePrompt(null);
+    setSkillSaveWarnings([]);
+    const baseName = name.trim().slice(0, 80);
+    setSkillName(baseName);
+    setSkillDesc(description.trim().slice(0, 260));
+    setSkillTriggers(baseName);
+    setSkillAliases('');
+    setSkillVars('');
+    setSkillPanelOpen(true);
+  };
+
+  const handleSaveAsSkill = async () => {
+    setError(null);
+    const cleanName = skillName.trim().slice(0, 80);
+    if (!cleanName) {
+      setError('Enter a skill name.');
+      return;
+    }
+    if (steps.length === 0) {
+      setError('Add at least one reviewed step before saving as a skill.');
+      return;
+    }
+    const triggers = skillTriggers
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const aliases = skillAliases
+      .split(',')
+      .map((a) => a.trim())
+      .filter(Boolean);
+    const variables: SkillVariableDef[] = skillVars
+      .split(',')
+      .map((v) => v.trim().replace(/[{}]/g, ''))
+      .filter((v) => /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/.test(v))
+      .map((v) => ({ name: v, required: true, type: 'text' }));
+
+    const cleanedSteps = steps.slice(0, 40).map((s, idx) => {
+      const cleaned = cleanWorkflowStepForStorage(s, idx);
+      return {
+        ...cleaned,
+        ...(s.requiresConfirmation ? { requiresConfirmation: true } : {}),
+        ...(s.safetyReason ? { safetyReason: s.safetyReason } : {}),
+        ...(s.checkpointHint ? { checkpointHint: s.checkpointHint } : {}),
+      };
+    });
+
+    setSavingSkill(true);
+    try {
+      const res = await saveSkillFromRecording({
+        name: cleanName,
+        description: skillDesc.trim() || description.trim() || `Recorded skill for ${cleanName}`,
+        triggers: triggers.length > 0 ? triggers : [cleanName],
+        aliases,
+        variables,
+        steps: cleanedSteps,
+        screenWidth: recordedScreen.w,
+        screenHeight: recordedScreen.h,
+        overwrite: Boolean(skillOverwritePrompt),
+      });
+      setSkillPanelOpen(false);
+      setSkillOverwritePrompt(null);
+      setSkillSaveWarnings(res.warnings);
+      onSkillSaved?.();
+      onNotify(
+        'Recorded skill saved',
+        `${res.skill.name} (${res.skill.steps.length} step${res.skill.steps.length === 1 ? '' : 's'} · 0 AI calls)`,
+        'secondary'
+      );
+      if (res.warnings.length > 0) {
+        onNotify('Safety note', res.warnings[0], 'tertiary');
+      }
+      setName('');
+      setDescription('');
+      setSteps([]);
+      setStepCheckpoints({});
+      setRawEvents([]);
+      setRawCheckpoints([]);
+      setStage('setup');
+      onSwitchToWorkflows();
+    } catch (err) {
+      if (err instanceof SkillConflictError) {
+        setSkillOverwritePrompt(`${err.message} Click "Overwrite Skill" to replace it.`);
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Could not save demonstration as a skill.');
+    } finally {
+      setSavingSkill(false);
+    }
+  };
+
   const canRecordLive = bridgeConnected && bridgeSupportsRecording;
   const isOutdatedBridge = bridgeConnected && !bridgeSupportsRecording;
   const isMacOrLinux = Boolean(bridgePlatform && !bridgePlatform.startsWith('win'));
@@ -916,7 +1026,7 @@ export function DesktopHandsRecordView({
               {linkedCpCount === 1 ? 'checkpoint' : 'checkpoints'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={resetToSetup}
@@ -926,14 +1036,128 @@ export function DesktopHandsRecordView({
             </button>
             <button
               type="button"
-              disabled={saving || steps.length === 0 || !name.trim()}
+              disabled={saving || savingSkill || steps.length === 0 || !name.trim()}
               onClick={() => void handleSave()}
+              className="px-3.5 py-1.5 rounded-lg bg-surface-container border border-outline-variant text-on-surface font-label text-[12px] font-semibold hover:border-primary disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {saving ? 'Saving…' : editingWorkflow ? 'Update Workflow' : 'Save as Workflow'}
+            </button>
+            <button
+              type="button"
+              disabled={saving || savingSkill || steps.length === 0}
+              onClick={openSaveAsSkillPanel}
               className="px-4 py-1.5 rounded-lg bg-primary text-on-primary font-label text-[12px] font-semibold hover:bg-primary-container disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
-              {saving ? 'Saving…' : editingWorkflow ? 'Update Workflow' : 'Save Workflow'}
+              Save as Skill
             </button>
           </div>
         </div>
+
+        {skillPanelOpen && (
+          <div className="rounded-xl border border-primary/40 bg-surface-container/80 p-3.5 space-y-2.5">
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              <div>
+                <h4 className="font-label text-[13px] font-semibold text-on-surface">
+                  Save directly as Compiled Skill (0 AI calls)
+                </h4>
+                <p className="text-[11px] text-on-surface-variant mt-0.5 font-mono">
+                  Reference screen: {recordedScreen.w}×{recordedScreen.h} · Normalized 0–1000 coordinates preserved
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSkillPanelOpen(false);
+                  setSkillOverwritePrompt(null);
+                }}
+                className="text-[11px] text-on-surface-variant hover:text-on-surface cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <input
+                type="text"
+                maxLength={80}
+                value={skillName}
+                onChange={(e) => {
+                  setSkillName(e.target.value);
+                  setSkillOverwritePrompt(null);
+                }}
+                placeholder="Skill name (e.g. Open Morning Workspace)"
+                className="h-8 rounded-lg bg-surface-container-lowest border border-outline-variant px-2.5 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+              />
+              <input
+                type="text"
+                maxLength={220}
+                value={skillDesc}
+                onChange={(e) => setSkillDesc(e.target.value)}
+                placeholder="Short description (optional)"
+                className="h-8 rounded-lg bg-surface-container-lowest border border-outline-variant px-2.5 text-[12px] text-on-surface focus:outline-none focus:border-primary"
+              />
+            </div>
+            <input
+              type="text"
+              value={skillTriggers}
+              onChange={(e) => setSkillTriggers(e.target.value)}
+              placeholder="Trigger phrases, comma-separated (supports {{topic}}, {{url}}, {{filename}})"
+              className="w-full h-8 rounded-lg bg-surface-container-lowest border border-outline-variant px-2.5 font-mono text-[11px] text-on-surface focus:outline-none focus:border-primary"
+            />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={skillAliases}
+                onChange={(e) => setSkillAliases(e.target.value)}
+                placeholder="Aliases, comma-separated (optional)"
+                className="h-8 rounded-lg bg-surface-container-lowest border border-outline-variant px-2.5 font-mono text-[11px] text-on-surface focus:outline-none focus:border-primary"
+              />
+              <input
+                type="text"
+                value={skillVars}
+                onChange={(e) => setSkillVars(e.target.value)}
+                placeholder="Variables, comma-separated (optional, e.g. topic)"
+                className="h-8 rounded-lg bg-surface-container-lowest border border-outline-variant px-2.5 font-mono text-[11px] text-on-surface focus:outline-none focus:border-primary"
+              />
+            </div>
+            <p className="text-[11px] text-on-surface-variant font-mono">
+              Mode mapping: click/double_click/right_click/scroll/drag → M3 Vision (coords) · type_text/press_key/hotkey/wait → M1 System
+            </p>
+            {skillOverwritePrompt && (
+              <div className="rounded-lg border border-tertiary/50 bg-tertiary/10 px-2.5 py-1.5 text-[11px] text-tertiary">
+                {skillOverwritePrompt}
+              </div>
+            )}
+            {skillSaveWarnings.length > 0 && (
+              <div className="rounded-lg border border-outline-variant bg-surface-container-lowest px-2.5 py-1.5 text-[11px] text-on-surface-variant">
+                {skillSaveWarnings.join(' ')}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSkillPanelOpen(false);
+                  setSkillOverwritePrompt(null);
+                }}
+                className="px-3 py-1.5 rounded-md text-[12px] text-on-surface-variant hover:text-on-surface cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingSkill || !skillName.trim()}
+                onClick={() => void handleSaveAsSkill()}
+                className="px-4 py-1.5 rounded-lg bg-primary text-on-primary font-label text-[12px] font-semibold hover:bg-primary-container disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {savingSkill
+                  ? 'Saving Skill…'
+                  : skillOverwritePrompt
+                    ? 'Overwrite Skill'
+                    : 'Save to Skill Registry'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <label className="flex flex-col gap-1">
@@ -1110,6 +1334,40 @@ export function DesktopHandsRecordView({
                                 className="w-16 h-7 px-1.5 rounded bg-surface-container-lowest border border-outline-variant text-on-surface tabular-nums"
                               />
                             </label>
+                            {step.action === 'drag' && (
+                              <>
+                                <label className="inline-flex items-center gap-1 font-mono text-[11px] text-on-surface-variant">
+                                  toX
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={1000}
+                                    value={step.toX ?? 600}
+                                    onChange={(e) =>
+                                      updateStep(idx, {
+                                        toX: Math.max(0, Math.min(1000, Number(e.target.value) || 0)),
+                                      })
+                                    }
+                                    className="w-16 h-7 px-1.5 rounded bg-surface-container-lowest border border-outline-variant text-on-surface tabular-nums"
+                                  />
+                                </label>
+                                <label className="inline-flex items-center gap-1 font-mono text-[11px] text-on-surface-variant">
+                                  toY
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={1000}
+                                    value={step.toY ?? 600}
+                                    onChange={(e) =>
+                                      updateStep(idx, {
+                                        toY: Math.max(0, Math.min(1000, Number(e.target.value) || 0)),
+                                      })
+                                    }
+                                    className="w-16 h-7 px-1.5 rounded bg-surface-container-lowest border border-outline-variant text-on-surface tabular-nums"
+                                  />
+                                </label>
+                              </>
+                            )}
                           </>
                         )}
 
@@ -1173,20 +1431,36 @@ export function DesktopHandsRecordView({
                         )}
 
                         {step.action === 'scroll' && (
-                          <label className="inline-flex items-center gap-1 font-mono text-[11px] text-on-surface-variant">
-                            dY
-                            <input
-                              type="number"
-                              min={-2000}
-                              max={2000}
-                              step={50}
-                              value={step.deltaY ?? -400}
-                              onChange={(e) =>
-                                updateStep(idx, { deltaY: Number(e.target.value) || 0 })
-                              }
-                              className="w-20 h-7 px-1.5 rounded bg-surface-container-lowest border border-outline-variant text-on-surface tabular-nums"
-                            />
-                          </label>
+                          <>
+                            <label className="inline-flex items-center gap-1 font-mono text-[11px] text-on-surface-variant">
+                              dX
+                              <input
+                                type="number"
+                                min={-2000}
+                                max={2000}
+                                step={50}
+                                value={step.deltaX ?? 0}
+                                onChange={(e) =>
+                                  updateStep(idx, { deltaX: Number(e.target.value) || 0 })
+                                }
+                                className="w-16 h-7 px-1.5 rounded bg-surface-container-lowest border border-outline-variant text-on-surface tabular-nums"
+                              />
+                            </label>
+                            <label className="inline-flex items-center gap-1 font-mono text-[11px] text-on-surface-variant">
+                              dY
+                              <input
+                                type="number"
+                                min={-2000}
+                                max={2000}
+                                step={50}
+                                value={step.deltaY ?? -400}
+                                onChange={(e) =>
+                                  updateStep(idx, { deltaY: Number(e.target.value) || 0 })
+                                }
+                                className="w-20 h-7 px-1.5 rounded bg-surface-container-lowest border border-outline-variant text-on-surface tabular-nums"
+                              />
+                            </label>
+                          </>
                         )}
 
                         {step.action === 'wait' && (

@@ -103,6 +103,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
   echo "  macOS Tip     : Grant Screen Recording & Accessibility to Python/Terminal."
 fi
 echo "===================================================================="
-echo "Paste this token once in J.A.R.V.I.S. -> Connect Computer, check"
-echo "'Remember this PC & auto-connect', and click Connect."
+echo "Paste this token in J.A.R.V.I.S. -> Connect Computer, optionally check"
+echo "'Remember bridge URL on this browser', and click Connect."
+echo "(For security, the token stays in browser memory and clears on refresh.)"
 echo "To remove later, run: ./install-hands-startup.command --uninstall"

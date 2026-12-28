@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type RefObject } from 'react';
+import { memo, useState, type FormEvent, type RefObject } from 'react';
 import type { TaskFilter, TaskItem } from '../types/jarvis';
 
 interface TaskManagerCardProps {
@@ -11,7 +11,7 @@ interface TaskManagerCardProps {
   inputRef?: RefObject<HTMLInputElement | null>;
 }
 
-export function TaskManagerCard({
+export const TaskManagerCard = memo(function TaskManagerCard({
   tasks,
   filter,
   onFilterChange,
@@ -159,4 +159,4 @@ export function TaskManagerCard({
       </div>
     </div>
   );
-}
+});

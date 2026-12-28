@@ -1,9 +1,13 @@
 import { useState, type FormEvent } from 'react';
+import { WORK_PLATFORMS } from '../lib/socialFoundation';
 import type { WorkItem, WorkPlatform, WorkStatus } from '../types/jarvis';
+import { SOCIAL_PLATFORM_META } from './social/socialMeta';
 
 interface CreatorWorkHubCardProps {
   items: WorkItem[];
   busy: boolean;
+  embedded?: boolean;
+  initialFilterPlatform?: 'all' | WorkPlatform;
   onCreateBlank: (payload: {
     platform: WorkPlatform;
     format: string;
@@ -18,43 +22,12 @@ interface CreatorWorkHubCardProps {
   }) => void;
   onUpdateItem: (
     id: string,
-    patch: Partial<Pick<WorkItem, 'title' | 'content' | 'tags' | 'status' | 'format'>>
+    patch: Partial<Pick<WorkItem, 'title' | 'content' | 'tags' | 'status' | 'format' | 'platform'>>
   ) => void;
   onDeleteItem: (id: string) => void;
   onPushToTasks: (item: WorkItem) => void;
   onDraftEmailFromWork: (item: WorkItem) => void;
 }
-
-const FORMATS_BY_PLATFORM: Record<WorkPlatform, string[]> = {
-  instagram: ['Reel', 'Carousel', 'Post', 'Story'],
-  youtube: ['Long-form Video', 'YouTube Short', 'Live Stream'],
-  work: ['Document', 'Campaign', 'Client Work', 'Build'],
-};
-
-const PLATFORM_META: Record<
-  WorkPlatform,
-  { label: string; icon: string; tone: string; launchLabel?: string; launchUrl?: string }
-> = {
-  instagram: {
-    label: 'Instagram',
-    icon: 'photo_camera',
-    tone: 'text-tertiary',
-    launchLabel: 'Open Instagram',
-    launchUrl: 'https://www.instagram.com/',
-  },
-  youtube: {
-    label: 'YouTube',
-    icon: 'smart_display',
-    tone: 'text-error',
-    launchLabel: 'YouTube Studio',
-    launchUrl: 'https://studio.youtube.com/',
-  },
-  work: {
-    label: 'Work',
-    icon: 'workspaces',
-    tone: 'text-secondary',
-  },
-};
 
 const STATUS_OPTIONS: Array<{ value: WorkStatus; label: string }> = [
   { value: 'idea', label: 'Idea' },
@@ -66,6 +39,8 @@ const STATUS_OPTIONS: Array<{ value: WorkStatus; label: string }> = [
 export function CreatorWorkHubCard({
   items,
   busy,
+  embedded = false,
+  initialFilterPlatform = 'all',
   onCreateBlank,
   onAskJarvisCreate,
   onUpdateItem,
@@ -73,9 +48,11 @@ export function CreatorWorkHubCard({
   onPushToTasks,
   onDraftEmailFromWork,
 }: CreatorWorkHubCardProps) {
-  const [filterPlatform, setFilterPlatform] = useState<'all' | WorkPlatform>('all');
+  const [filterPlatform, setFilterPlatform] = useState<'all' | WorkPlatform>(
+    initialFilterPlatform
+  );
   const [platform, setPlatform] = useState<WorkPlatform>('instagram');
-  const [format, setFormat] = useState<string>('Reel');
+  const [format, setFormat] = useState<string>(SOCIAL_PLATFORM_META.instagram.formats[0]);
   const [topic, setTopic] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -87,7 +64,7 @@ export function CreatorWorkHubCard({
 
   const handlePlatformSelect = (next: WorkPlatform) => {
     setPlatform(next);
-    setFormat(FORMATS_BY_PLATFORM[next][0]);
+    setFormat(SOCIAL_PLATFORM_META[next].formats[0]);
   };
 
   const handleAskSubmit = (e: FormEvent) => {
@@ -147,50 +124,63 @@ export function CreatorWorkHubCard({
 
   return (
     <div
-      id="work-hub"
-      className="rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col gap-4"
+      {...(!embedded ? { id: 'work-hub' } : {})}
+      className={
+        embedded
+          ? 'flex flex-col gap-4'
+          : 'rounded-xl bg-surface-container-low border border-outline-variant p-6 flex flex-col gap-4'
+      }
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">
-            rocket_launch
-          </span>
-          <h2 className="font-title text-[16px] leading-[22px] font-semibold text-on-surface">
-            Creator &amp; Work Hub
-          </h2>
-          <span className="font-mono text-[11px] text-on-surface-variant tabular-nums">
-            {items.length}
-          </span>
-        </div>
+        {!embedded && (
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">
+              rocket_launch
+            </span>
+            <h2 className="font-title text-[16px] leading-[22px] font-semibold text-on-surface">
+              Creator &amp; Work Hub
+            </h2>
+            <span className="font-mono text-[11px] text-on-surface-variant tabular-nums">
+              {items.length}
+            </span>
+          </div>
+        )}
 
         <div
-          className="inline-flex rounded-full bg-surface-container-lowest p-1 border border-outline-variant"
+          className="flex items-center gap-1 rounded-lg bg-surface-container-lowest p-1 border border-outline-variant overflow-x-auto max-w-full"
           role="tablist"
           aria-label="Filter projects by platform"
         >
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'instagram', label: 'Instagram' },
-              { id: 'youtube', label: 'YouTube' },
-              { id: 'work', label: 'Work' },
-            ] as const
-          ).map((tab) => {
-            const active = filterPlatform === tab.id;
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filterPlatform === 'all'}
+            onClick={() => setFilterPlatform('all')}
+            className={`px-2.5 py-1 rounded-md font-label text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              filterPlatform === 'all'
+                ? 'bg-surface-container-high text-primary'
+                : 'text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            All
+          </button>
+          {WORK_PLATFORMS.map((platId) => {
+            const meta = SOCIAL_PLATFORM_META[platId];
+            const active = filterPlatform === platId;
             return (
               <button
-                key={tab.id}
+                key={platId}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setFilterPlatform(tab.id)}
-                className={`px-2.5 py-1 rounded-full font-label text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                onClick={() => setFilterPlatform(platId)}
+                className={`px-2.5 py-1 rounded-md font-label text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-surface-container-high text-primary'
                     : 'text-on-surface-variant hover:text-on-surface'
                 }`}
               >
-                {tab.label}
+                {meta.shortLabel === meta.label ? meta.label : meta.shortLabel}
               </button>
             );
           })}
@@ -203,16 +193,16 @@ export function CreatorWorkHubCard({
         className="rounded-lg bg-surface-container border border-outline-variant p-3.5 flex flex-col gap-2.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            {(['instagram', 'youtube', 'work'] as const).map((p) => {
-              const meta = PLATFORM_META[p];
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {WORK_PLATFORMS.map((p) => {
+              const meta = SOCIAL_PLATFORM_META[p];
               const selected = platform === p;
               return (
                 <button
                   key={p}
                   type="button"
                   onClick={() => handlePlatformSelect(p)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border font-label text-[11px] font-semibold cursor-pointer transition-colors ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border font-label text-[11px] font-semibold cursor-pointer transition-colors ${
                     selected
                       ? 'bg-surface-container-high border-primary/50 text-primary'
                       : 'bg-surface-container-lowest border-outline-variant text-on-surface-variant hover:text-on-surface'
@@ -231,9 +221,9 @@ export function CreatorWorkHubCard({
             aria-label="Content or project format"
             value={format}
             onChange={(e) => setFormat(e.target.value)}
-            className="rounded-full bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-secondary focus:border-primary focus:outline-none cursor-pointer"
+            className="rounded-md bg-surface-container-lowest border border-outline-variant px-3 py-1 font-mono text-[11px] text-secondary focus:border-primary focus:outline-none cursor-pointer"
           >
-            {FORMATS_BY_PLATFORM[platform].map((fmt) => (
+            {SOCIAL_PLATFORM_META[platform].formats.map((fmt) => (
               <option key={fmt} value={fmt}>
                 {fmt}
               </option>
@@ -248,8 +238,8 @@ export function CreatorWorkHubCard({
               type="text"
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
-              placeholder={`Describe your ${PLATFORM_META[platform].label} ${format.toLowerCase()} or project...`}
-              className="w-full rounded-full bg-surface-container-lowest border border-outline-variant px-4 py-1.5 font-body text-[13px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
+              placeholder={`Describe your ${SOCIAL_PLATFORM_META[platform].label} ${format.toLowerCase()} or project...`}
+              className="w-full rounded-md bg-surface-container-lowest border border-outline-variant px-3.5 py-1.5 font-body text-[13px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
             />
           </label>
 
@@ -268,7 +258,7 @@ export function CreatorWorkHubCard({
             type="button"
             disabled={busy || !topic.trim()}
             onClick={handleSaveManual}
-            className="px-3 py-1.5 rounded-full bg-surface-container-high border border-outline-variant text-on-surface font-label text-[12px] font-semibold hover:border-secondary disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            className="px-3 py-1.5 rounded-md bg-surface-container-high border border-outline-variant text-on-surface font-label text-[12px] font-semibold hover:border-secondary disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
             + Add Blank
           </button>
@@ -279,13 +269,13 @@ export function CreatorWorkHubCard({
       {visibleItems.length === 0 ? (
         <div className="rounded-lg bg-surface-container border border-outline-variant p-5 text-center">
           <p className="font-body text-[13px] text-on-surface-variant">
-            No {filterPlatform === 'all' ? 'Instagram, YouTube, or Work' : PLATFORM_META[filterPlatform].label} drafts yet. Describe what you are working on above or tell Jarvis by voice.
+            No {filterPlatform === 'all' ? 'content or work' : SOCIAL_PLATFORM_META[filterPlatform].label} drafts yet. Describe what you are working on above or tell Jarvis by voice.
           </p>
         </div>
       ) : (
         <div className="flex flex-col gap-2.5 max-h-[420px] overflow-y-auto pr-1">
           {visibleItems.map((item) => {
-            const meta = PLATFORM_META[item.platform];
+            const meta = SOCIAL_PLATFORM_META[item.platform];
             const isExpanded = expandedId === item.id;
             const isEditing = editingId === item.id;
 

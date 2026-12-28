@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { BriefingTab, CommItem, GmailDraftItem, ScheduleItem } from '../types/jarvis';
 
 interface DailyBriefingCardProps {
@@ -22,7 +22,7 @@ interface DailyBriefingCardProps {
   onDeleteDraft: (draftId: string) => void;
 }
 
-export function DailyBriefingCard({
+export const DailyBriefingCard = memo(function DailyBriefingCard({
   activeTab,
   onTabChange,
   schedule,
@@ -330,7 +330,7 @@ export function DailyBriefingCard({
       )}
     </div>
   );
-}
+});
 
 function BriefingSkeletonRows({ count }: { count: number }) {
   return (

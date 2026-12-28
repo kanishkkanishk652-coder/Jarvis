@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege capability for the main J.A.R.V.I.S. desktop window. Shell execution and unrestricted filesystem access are intentionally omitted.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

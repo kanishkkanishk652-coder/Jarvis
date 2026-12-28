@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { NotificationItem } from '../types/jarvis';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -10,6 +10,7 @@ interface TopTelemetryBarProps {
   aiProvider: string | null;
   webSearchReady?: boolean;
   onOpenSetupModal: () => void;
+  onOpenApiKeysModal?: () => void;
   onRunMorningRoutine: () => void;
   notifications: NotificationItem[];
   onMarkAllRead: () => void;
@@ -25,7 +26,7 @@ const PROVIDER_SHORT: Record<string, string> = {
   ollama: 'Local AI',
 };
 
-export function TopTelemetryBar({
+export const TopTelemetryBar = memo(function TopTelemetryBar({
   latencyMs,
   cpuPercent,
   isBusy,
@@ -33,6 +34,7 @@ export function TopTelemetryBar({
   aiProvider,
   webSearchReady = true,
   onOpenSetupModal,
+  onOpenApiKeysModal,
   onRunMorningRoutine,
   notifications,
   onMarkAllRead,
@@ -87,8 +89,8 @@ export function TopTelemetryBar({
           </span>
           <button
             type="button"
-            onClick={onOpenSetupModal}
-            title="View AI engine status & local computer setup"
+            onClick={onOpenApiKeysModal || onOpenSetupModal}
+            title="Manage API Keys, text chat provider, and web search fallbacks"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               aiConfigured
                 ? 'bg-surface-container text-primary border-primary/35 hover:border-primary'
@@ -96,14 +98,14 @@ export function TopTelemetryBar({
             }`}
           >
             <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
-              tune
+              vpn_key
             </span>
-            <span>{aiConfigured ? `AI: ${providerLabel}` : 'AI Setup'}</span>
+            <span>{aiConfigured ? `AI: ${providerLabel}` : 'Add API Key'}</span>
           </button>
           {!webSearchReady && (
             <button
               type="button"
-              onClick={onOpenSetupModal}
+              onClick={onOpenApiKeysModal || onOpenSetupModal}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-tertiary/15 text-tertiary border border-tertiary/40 font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium hover:bg-tertiary/20 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
@@ -224,7 +226,7 @@ export function TopTelemetryBar({
       </div>
     </header>
   );
-}
+});
 
 function formatClock(date: Date): string {
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];

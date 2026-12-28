@@ -11,9 +11,10 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiKeysProvidersModal } from './components/ApiKeysProvidersModal';
 import { BriefDetailModal } from './components/BriefDetailModal';
-import { CreatorWorkHubCard } from './components/CreatorWorkHubCard';
 import { DailyBriefingCard } from './components/DailyBriefingCard';
+import { SocialCommandCenter } from './components/social/SocialCommandCenter';
 import { DesktopHandsPanel } from './components/DesktopHandsPanel';
 import { LeftNavRail } from './components/LeftNavRail';
 import { MemoryManagerDrawer } from './components/MemoryManagerDrawer';
@@ -22,10 +23,17 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { ScreenGuardCard } from './components/ScreenGuardCard';
 import { SendEmailModal } from './components/SendEmailModal';
 import { SignedOutLaunchScreen } from './components/SignedOutLaunchScreen';
+import {
+  FirstRunWizard,
+  hasCompletedFirstRun,
+  shouldAutoOpenFirstRunWizard,
+} from './components/FirstRunWizard';
 import { SystemSetupModal } from './components/SystemSetupModal';
+import { createTauriNativeAdapter } from './lib/tauriNativeAdapter';
 import { TaskManagerCard } from './components/TaskManagerCard';
 import { TaskShortcutsCard } from './components/TaskShortcutsCard';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
+import { UnifiedTaskStatusBar } from './components/UnifiedTaskStatusBar';
 import { VoiceGestureCard } from './components/VoiceGestureCard';
 import { WebsiteBuilderCard } from './components/WebsiteBuilderCard';
 import {
@@ -46,6 +54,7 @@ import {
   googleSignInRedirect,
   handleFirestoreError,
   initAuth,
+  isFirestoreOfflineError,
   logout,
   OperationType,
 } from './lib/firebase';
@@ -81,6 +90,17 @@ import {
   writeCachedMemoryPaused,
   writeCachedWorkflows,
 } from './lib/memory';
+import {
+  normalizeLegacyWorkItem,
+  sanitizeMediaAsset,
+  sanitizeOptionalWorkItemFields,
+  sanitizeWorkPlatform,
+  sanitizeWorkStatus,
+  WORK_PLATFORM_LABELS,
+  WORK_PLATFORM_SHORT_LABELS,
+  type WorkItemExtendedPatch,
+} from './lib/socialFoundation';
+import { deleteMediaAssetBinary } from './lib/mediaStorage';
 import { useJarvisLive, type LiveVoiceStatus } from './lib/useJarvisLive';
 import { deleteWorkflowCheckpoints } from './lib/workflowCheckpoints';
 import type {
@@ -89,6 +109,8 @@ import type {
   BuiltWebsite,
   ChatMessage,
   CommItem,
+  DesktopControlSignal,
+  DesktopTaskLifecycleEvent,
   DocumentMistake,
   EmailDraftPayload,
   GmailDraftItem,
@@ -96,11 +118,15 @@ import type {
   IncomingWorkflowRun,
   JarvisAction,
   JarvisLanguageCode,
+  JarvisTaskRecord,
   LocationPrefs,
+  MediaAsset,
   MemoryCategory,
   MemorySource,
   NavSection,
   NotificationItem,
+  ProviderHealthState,
+  PublicProvidersStatus,
   SavedWorkflow,
   ScheduleItem,
   SearchCitation,
@@ -196,6 +222,7 @@ export default function App() {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [workItems, setWorkItems] = useState<WorkItem[]>([]);
+  const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
   const [focusShield, setFocusShield] = useState<boolean>(true);
   const [voiceConfig, setVoiceConfig] =
     useState<VoiceGestureConfig>(INITIAL_VOICE_CONFIG);
@@ -231,6 +258,16 @@ export default function App() {
   const [handsSetupNonce, setHandsSetupNonce] = useState(0);
   const [handsExpandNonce, setHandsExpandNonce] = useState(0);
 
+  // Phase 1C: Unified Task Supervisor state & Desktop Hands control bridge
+  const [unifiedTasks, setUnifiedTasks] = useState<JarvisTaskRecord[]>([]);
+  const [interruptedNoticeCount, setInterruptedNoticeCount] = useState(0);
+  const [interruptedNoticeDismissed, setInterruptedNoticeDismissed] = useState(false);
+  const [busyTaskIds, setBusyTaskIds] = useState<Set<string>>(() => new Set());
+  const [desktopControlSignal, setDesktopControlSignal] =
+    useState<DesktopControlSignal | null>(null);
+  const bridgeConnectedRef = useRef(false);
+  const activeDesktopTaskIdRef = useRef<string | null>(null);
+
   // Persistent Long-Term Memory & Saved Workflows
   const [memories, setMemories] = useState<UserMemory[]>([]);
   const [memoryLearningPaused, setMemoryLearningPaused] = useState(false);
@@ -254,17 +291,23 @@ export default function App() {
     aiConfigured: boolean;
     provider: string | null;
     liveVoiceSupported: boolean;
+    geminiStatus: ProviderHealthState;
     webSearchConfigured: boolean;
     webSearchProvider: string | null;
+    webSearchProviders: string[];
     checked: boolean;
   }>({
     aiConfigured: true,
     provider: null,
     liveVoiceSupported: true,
+    geminiStatus: 'connected',
     webSearchConfigured: true,
     webSearchProvider: null,
+    webSearchProviders: [],
     checked: false,
   });
+  const [providersStatus, setProvidersStatus] = useState<PublicProvidersStatus | null>(null);
+  const [apiKeysModalOpen, setApiKeysModalOpen] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -274,6 +317,9 @@ export default function App() {
     defaultTimezone: detectBrowserTimezone(),
   }));
   const [setupModalOpen, setSetupModalOpen] = useState(false);
+  const [firstRunOpen, setFirstRunOpen] = useState(() =>
+    shouldAutoOpenFirstRunWizard(createTauriNativeAdapter().isAvailable(), hasCompletedFirstRun())
+  );
   const [focusTimerSeconds, setFocusTimerSeconds] = useState<number | null>(null);
   const [focusTimerRunning, setFocusTimerRunning] = useState(false);
 
@@ -287,6 +333,8 @@ export default function App() {
   tasksRef.current = tasks;
   const workItemsRef = useRef(workItems);
   workItemsRef.current = workItems;
+  const mediaAssetsRef = useRef(mediaAssets);
+  mediaAssetsRef.current = mediaAssets;
   const websitesRef = useRef(websites);
   websitesRef.current = websites;
   const activeWebsiteIdRef = useRef(activeWebsiteId);
@@ -375,12 +423,30 @@ export default function App() {
             setAiHealth({
               aiConfigured: Boolean(data.aiConfigured),
               provider: typeof data.provider === 'string' ? data.provider : null,
-              liveVoiceSupported: Boolean(data.liveVoiceSupported),
+              liveVoiceSupported: Boolean(data.geminiLiveReady ?? data.liveVoiceSupported),
+              geminiStatus:
+                data.geminiStatus === 'connected' ||
+                data.geminiStatus === 'unverified' ||
+                data.geminiStatus === 'missing' ||
+                data.geminiStatus === 'rate-limited' ||
+                data.geminiStatus === 'error'
+                  ? data.geminiStatus
+                  : data.liveVoiceSupported
+                    ? 'connected'
+                    : 'missing',
               webSearchConfigured: Boolean(data.webSearchConfigured),
               webSearchProvider:
                 typeof data.webSearchProvider === 'string' ? data.webSearchProvider : null,
+              webSearchProviders: Array.isArray(data.webSearchProviders)
+                ? data.webSearchProviders.map(String)
+                : [],
               checked: true,
             });
+          }
+          const provRes = await fetch('/api/providers/status', { cache: 'no-store' }).catch(() => null);
+          if (provRes?.ok && active) {
+            const pData = (await provRes.json().catch(() => null)) as PublicProvidersStatus | null;
+            if (pData && active) setProvidersStatus(pData);
           }
         } else if (active) {
           setHealthUnreachable(true);
@@ -406,6 +472,20 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
+  }, []);
+
+  const applyProvidersStatus = useCallback((next: PublicProvidersStatus) => {
+    setProvidersStatus(next);
+    setAiHealth({
+      aiConfigured: next.aiConfigured,
+      provider: next.effectiveTextProvider,
+      liveVoiceSupported: next.geminiLiveReady,
+      geminiStatus: next.geminiStatus,
+      webSearchConfigured: next.webSearchConfigured,
+      webSearchProvider: next.webSearchProvider,
+      webSearchProviders: next.webSearchProviders,
+      checked: true,
+    });
   }, []);
 
   // Fetch Google Calendar, Gmail inbox & Gmail drafts when authenticated
@@ -555,6 +635,20 @@ export default function App() {
     setMemoryLearningPaused(cachedPaused);
     setLocationPrefs(cachedLocation);
 
+    const handleSnapshotError = (
+      error: unknown,
+      operation: OperationType,
+      path: string
+    ) => {
+      if (isFirestoreOfflineError(error)) {
+        console.warn(
+          `Firestore temporarily unreachable for ${path}; continuing offline until connection resumes.`
+        );
+        return;
+      }
+      handleFirestoreError(error, operation, path);
+    };
+
     const settingsRef = doc(db, 'users', uid);
     const unsubSettings = onSnapshot(
       settingsRef,
@@ -636,7 +730,7 @@ export default function App() {
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+        handleSnapshotError(error, OperationType.GET, `users/${uid}`);
       }
     );
 
@@ -660,48 +754,50 @@ export default function App() {
         setTasks(syncedTasks);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, `users/${uid}/tasks`);
+        handleSnapshotError(error, OperationType.LIST, `users/${uid}/tasks`);
       }
     );
 
     const messagesQuery = query(
       collection(db, 'users', uid, 'messages'),
-      orderBy('createdAt', 'asc'),
+      orderBy('createdAt', 'desc'),
       limit(40)
     );
     const unsubMessages = onSnapshot(
       messagesQuery,
       (snap) => {
-        const syncedMessages: ChatMessage[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            role: data.role === 'user' ? 'user' : 'assistant',
-            text: String(data.text ?? ''),
-            source:
-              data.source === 'voice' || data.source === 'system'
-                ? data.source
-                : 'text',
-            timestamp: String(data.timestampLabel ?? '00:00'),
-            actionsApplied: Array.isArray(data.actionsApplied)
-              ? data.actionsApplied.map(String)
-              : undefined,
-            groundedAt:
-              typeof data.groundedAt === 'string' && data.groundedAt.trim()
-                ? data.groundedAt.slice(0, 48)
+        const syncedMessages: ChatMessage[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              role: (data.role === 'user' ? 'user' : 'assistant') as ChatMessage['role'],
+              text: String(data.text ?? ''),
+              source:
+                data.source === 'voice' || data.source === 'system'
+                  ? data.source
+                  : 'text',
+              timestamp: String(data.timestampLabel ?? '00:00'),
+              actionsApplied: Array.isArray(data.actionsApplied)
+                ? data.actionsApplied.map(String)
                 : undefined,
-            sources: Array.isArray(data.sources)
-              ? (() => {
-                  const clean = sanitizeSearchCitations(data.sources);
-                  return clean.length > 0 ? clean : undefined;
-                })()
-              : undefined,
-          };
-        });
+              groundedAt:
+                typeof data.groundedAt === 'string' && data.groundedAt.trim()
+                  ? data.groundedAt.slice(0, 48)
+                  : undefined,
+              sources: Array.isArray(data.sources)
+                ? (() => {
+                    const clean = sanitizeSearchCitations(data.sources);
+                    return clean.length > 0 ? clean : undefined;
+                  })()
+                : undefined,
+            };
+          })
+          .reverse();
         setMessages(syncedMessages);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, `users/${uid}/messages`);
+        handleSnapshotError(error, OperationType.LIST, `users/${uid}/messages`);
       }
     );
 
@@ -713,32 +809,36 @@ export default function App() {
     const unsubWorkItems = onSnapshot(
       workItemsQuery,
       (snap) => {
-        const synced: WorkItem[] = snap.docs.map((d) => {
-          const data = d.data();
-          const plat =
-            data.platform === 'instagram' || data.platform === 'youtube'
-              ? data.platform
-              : 'work';
-          const status: WorkStatus =
-            data.status === 'drafted' ||
-            data.status === 'ready' ||
-            data.status === 'published'
-              ? data.status
-              : 'idea';
-          return {
-            id: d.id,
-            platform: plat,
-            format: String(data.format ?? 'Document'),
-            title: String(data.title ?? ''),
-            content: String(data.content ?? ''),
-            tags: String(data.tags ?? ''),
-            status,
-          };
-        });
+        const synced: WorkItem[] = snap.docs.map((d) =>
+          normalizeLegacyWorkItem(d.id, d.data() as Record<string, unknown>)
+        );
         setWorkItems(synced);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, `users/${uid}/workItems`);
+        handleSnapshotError(error, OperationType.LIST, `users/${uid}/workItems`);
+      }
+    );
+
+    const mediaAssetsQuery = query(
+      collection(db, 'users', uid, 'mediaAssets'),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const unsubMediaAssets = onSnapshot(
+      mediaAssetsQuery,
+      (snap) => {
+        const syncedAssets: MediaAsset[] = snap.docs
+          .map((d) =>
+            sanitizeMediaAsset({
+              ...(d.data() as Record<string, unknown>),
+              id: d.id,
+            })
+          )
+          .filter((a): a is MediaAsset => Boolean(a));
+        setMediaAssets(syncedAssets);
+      },
+      (error) => {
+        handleSnapshotError(error, OperationType.LIST, `users/${uid}/mediaAssets`);
       }
     );
 
@@ -762,7 +862,7 @@ export default function App() {
         setWebsites(syncedSites);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, `users/${uid}/websites`);
+        handleSnapshotError(error, OperationType.LIST, `users/${uid}/websites`);
       }
     );
 
@@ -792,7 +892,7 @@ export default function App() {
         writeCachedMemories(uid, syncedMemories);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, `users/${uid}/memories`);
+        handleSnapshotError(error, OperationType.LIST, `users/${uid}/memories`);
       }
     );
 
@@ -824,7 +924,7 @@ export default function App() {
         writeCachedWorkflows(uid, syncedWorkflows);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, `users/${uid}/workflows`);
+        handleSnapshotError(error, OperationType.LIST, `users/${uid}/workflows`);
       }
     );
 
@@ -833,6 +933,7 @@ export default function App() {
       unsubTasks();
       unsubMessages();
       unsubWorkItems();
+      unsubMediaAssets();
       unsubWebsites();
       unsubMemories();
       unsubWorkflows();
@@ -854,6 +955,7 @@ export default function App() {
       websites,
       memories,
       workflows,
+      mediaAssets,
     });
   }, [
     needsAuth,
@@ -868,6 +970,7 @@ export default function App() {
     websites,
     memories,
     workflows,
+    mediaAssets,
   ]);
 
   // Countdown timer tick
@@ -1299,40 +1402,40 @@ export default function App() {
   }, [speakMessage, speakingMessageId, stopSpeaking]);
 
   const handleCreateWorkItem = useCallback(
-    async (payload: {
-      platform: WorkPlatform;
-      format: string;
-      title: string;
-      content: string;
-      tags: string;
-      status?: WorkStatus;
-    }) => {
+    async (
+      payload: {
+        platform: WorkPlatform;
+        format: string;
+        title: string;
+        content: string;
+        tags: string;
+        status?: WorkStatus;
+      } & Omit<WorkItemExtendedPatch, 'platform' | 'format' | 'title' | 'content' | 'tags' | 'status'>
+    ) => {
       const currentUser = userRef.current;
       const currentUid = currentUser?.uid;
       const cleanTitle = payload.title.trim().slice(0, 160);
       if (!currentUid || !cleanTitle) return;
 
       const id = makeDocId('work');
-      const status: WorkStatus =
-        payload.status === 'drafted' ||
-        payload.status === 'ready' ||
-        payload.status === 'published'
-          ? payload.status
-          : 'drafted';
+      const platform = sanitizeWorkPlatform(payload.platform);
+      const status = sanitizeWorkStatus(payload.status, 'drafted');
       const cleanFormat = (payload.format.trim() || 'Document').slice(0, 40);
       const cleanContent = payload.content.slice(0, 8000);
       const cleanTags = payload.tags.slice(0, 300);
+      const optionalFields = sanitizeOptionalWorkItemFields(payload);
 
       if (currentUser?.isLocalDev) {
         setWorkItems((prev) => [
           {
             id,
-            platform: payload.platform,
+            platform,
             format: cleanFormat,
             title: cleanTitle,
             content: cleanContent,
             tags: cleanTags,
             status,
+            ...optionalFields,
           },
           ...prev,
         ]);
@@ -1342,12 +1445,13 @@ export default function App() {
       try {
         await setDoc(doc(db, 'users', currentUid, 'workItems', id), {
           ownerId: currentUid,
-          platform: payload.platform,
+          platform,
           format: cleanFormat,
           title: cleanTitle,
           content: cleanContent,
           tags: cleanTags,
           status,
+          ...optionalFields,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1363,55 +1467,53 @@ export default function App() {
   );
 
   const handleUpdateWorkItem = useCallback(
-    async (
-      id: string,
-      patch: Partial<Pick<WorkItem, 'title' | 'content' | 'tags' | 'status' | 'format'>>
-    ) => {
+    async (id: string, patch: WorkItemExtendedPatch) => {
       const currentUser = userRef.current;
       const currentUid = currentUser?.uid;
       if (!currentUid) return;
       const updatePayload: Record<string, unknown> = {
         updatedAt: serverTimestamp(),
       };
+      const localPatch: Partial<WorkItem> = {};
+      if (patch.platform !== undefined) {
+        const cleanPlat = sanitizeWorkPlatform(patch.platform);
+        updatePayload.platform = cleanPlat;
+        localPatch.platform = cleanPlat;
+      }
       if (typeof patch.title === 'string') {
         const cleanTitle = patch.title.trim().slice(0, 160);
         if (!cleanTitle) return;
         updatePayload.title = cleanTitle;
+        localPatch.title = cleanTitle;
       }
       if (typeof patch.content === 'string') {
-        updatePayload.content = patch.content.slice(0, 8000);
+        const cleanContent = patch.content.slice(0, 8000);
+        updatePayload.content = cleanContent;
+        localPatch.content = cleanContent;
       }
       if (typeof patch.tags === 'string') {
-        updatePayload.tags = patch.tags.slice(0, 300);
+        const cleanTags = patch.tags.slice(0, 300);
+        updatePayload.tags = cleanTags;
+        localPatch.tags = cleanTags;
       }
       if (typeof patch.format === 'string') {
-        updatePayload.format = (patch.format.trim() || 'Document').slice(0, 40);
+        const cleanFormat = (patch.format.trim() || 'Document').slice(0, 40);
+        updatePayload.format = cleanFormat;
+        localPatch.format = cleanFormat;
       }
       if (patch.status) {
-        updatePayload.status = patch.status;
+        const cleanStatus = sanitizeWorkStatus(patch.status, 'idea');
+        updatePayload.status = cleanStatus;
+        localPatch.status = cleanStatus;
       }
+
+      const optionalFields = sanitizeOptionalWorkItemFields(patch);
+      Object.assign(updatePayload, optionalFields);
+      Object.assign(localPatch, optionalFields);
 
       if (currentUser?.isLocalDev) {
         setWorkItems((prev) =>
-          prev.map((item) => {
-            if (item.id !== id) return item;
-            return {
-              ...item,
-              ...(typeof updatePayload.title === 'string'
-                ? { title: updatePayload.title }
-                : {}),
-              ...(typeof updatePayload.content === 'string'
-                ? { content: updatePayload.content }
-                : {}),
-              ...(typeof updatePayload.tags === 'string'
-                ? { tags: updatePayload.tags }
-                : {}),
-              ...(typeof updatePayload.format === 'string'
-                ? { format: updatePayload.format }
-                : {}),
-              ...(patch.status ? { status: patch.status } : {}),
-            };
-          })
+          prev.map((item) => (item.id === id ? { ...item, ...localPatch } : item))
         );
         return;
       }
@@ -1444,6 +1546,167 @@ export default function App() {
         error,
         OperationType.DELETE,
         `users/${currentUid}/workItems/${id}`
+      );
+    }
+  }, []);
+
+  const handleAddMediaAsset = useCallback(async (asset: MediaAsset) => {
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
+    if (!currentUid) return;
+
+    const clean = sanitizeMediaAsset(asset);
+    if (!clean) {
+      throw new Error('Media asset metadata failed validation.');
+    }
+
+    if (currentUser?.isLocalDev) {
+      setMediaAssets((prev) => {
+        const next = [clean, ...prev.filter((a) => a.id !== clean.id)];
+        if (clean.isDerivative && clean.sourceAssetId) {
+          return next.map((a) => {
+            if (a.id !== clean.sourceAssetId) return a;
+            const existingIds = a.derivativeAssetIds ?? [];
+            if (existingIds.includes(clean.id)) return a;
+            return {
+              ...a,
+              derivativeAssetIds: [...existingIds, clean.id].slice(0, 20),
+              updatedAt: new Date().toISOString(),
+            };
+          });
+        }
+        return next;
+      });
+      return;
+    }
+
+    const payload: Record<string, unknown> = {
+      ownerId: currentUid,
+      kind: clean.kind,
+      storage: clean.storage,
+      fileName: clean.fileName,
+      mimeType: clean.mimeType,
+      sizeBytes: clean.sizeBytes,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (clean.assetRole) payload.assetRole = clean.assetRole;
+    if (clean.originalFileName) payload.originalFileName = clean.originalFileName;
+    if (clean.workItemId) payload.workItemId = clean.workItemId;
+    if (clean.storagePath) payload.storagePath = clean.storagePath;
+    if (clean.downloadUrl) payload.downloadUrl = clean.downloadUrl;
+    if (clean.localKey) payload.localKey = clean.localKey;
+    if (clean.checksum) payload.checksum = clean.checksum;
+    if (clean.width !== undefined) payload.width = clean.width;
+    if (clean.height !== undefined) payload.height = clean.height;
+    if (clean.durationSec !== undefined) payload.durationSec = clean.durationSec;
+    if (clean.videoMetadata) payload.videoMetadata = clean.videoMetadata;
+    if (clean.technicalValidation) payload.technicalValidation = clean.technicalValidation;
+    if (clean.isDerivative !== undefined) payload.isDerivative = clean.isDerivative;
+    if (clean.sourceAssetId) payload.sourceAssetId = clean.sourceAssetId;
+    if (clean.derivativeAssetIds) payload.derivativeAssetIds = clean.derivativeAssetIds;
+
+    try {
+      await setDoc(doc(db, 'users', currentUid, 'mediaAssets', clean.id), payload);
+      if (clean.isDerivative && clean.sourceAssetId) {
+        const parent = mediaAssetsRef.current.find((a) => a.id === clean.sourceAssetId);
+        if (parent) {
+          const nextIds = Array.from(
+            new Set([...(parent.derivativeAssetIds ?? []), clean.id])
+          ).slice(0, 20);
+          await updateDoc(doc(db, 'users', currentUid, 'mediaAssets', parent.id), {
+            derivativeAssetIds: nextIds,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `users/${currentUid}/mediaAssets/${clean.id}`
+      );
+    }
+  }, []);
+
+  const handleRenameMediaAsset = useCallback(
+    async (assetId: string, newFileName: string) => {
+      const currentUser = userRef.current;
+      const currentUid = currentUser?.uid;
+      const cleanName = newFileName.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 240);
+      if (!currentUid || !cleanName) return;
+
+      if (currentUser?.isLocalDev) {
+        setMediaAssets((prev) =>
+          prev.map((a) =>
+            a.id === assetId
+              ? { ...a, fileName: cleanName, updatedAt: new Date().toISOString() }
+              : a
+          )
+        );
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'users', currentUid, 'mediaAssets', assetId), {
+          fileName: cleanName,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `users/${currentUid}/mediaAssets/${assetId}`
+        );
+      }
+    },
+    []
+  );
+
+  const handleDeleteMediaAsset = useCallback(async (asset: MediaAsset) => {
+    const currentUser = userRef.current;
+    const currentUid = currentUser?.uid;
+    if (!currentUid) return;
+
+    // Delete binary from Firebase Storage / IndexedDB first; never delete parent original!
+    await deleteMediaAssetBinary(asset);
+
+    if (currentUser?.isLocalDev) {
+      setMediaAssets((prev) =>
+        prev
+          .filter((a) => a.id !== asset.id)
+          .map((a) => {
+            if (asset.sourceAssetId && a.id === asset.sourceAssetId) {
+              return {
+                ...a,
+                derivativeAssetIds: (a.derivativeAssetIds ?? []).filter(
+                  (id) => id !== asset.id
+                ),
+                updatedAt: new Date().toISOString(),
+              };
+            }
+            return a;
+          })
+      );
+      return;
+    }
+
+    try {
+      await deleteDoc(doc(db, 'users', currentUid, 'mediaAssets', asset.id));
+      if (asset.sourceAssetId) {
+        const parent = mediaAssetsRef.current.find((a) => a.id === asset.sourceAssetId);
+        if (parent && parent.derivativeAssetIds?.includes(asset.id)) {
+          await updateDoc(doc(db, 'users', currentUid, 'mediaAssets', parent.id), {
+            derivativeAssetIds: parent.derivativeAssetIds.filter((id) => id !== asset.id),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `users/${currentUid}/mediaAssets/${asset.id}`
       );
     }
   }, []);
@@ -2233,18 +2496,12 @@ export default function App() {
             appliedLabels.push(`Saved Gmail draft: "${subject}"`);
           }
         } else if (action.name === 'create_work_item') {
-          const rawPlat = String(action.args.platform ?? 'work').toLowerCase();
-          const platform: WorkPlatform =
-            rawPlat === 'instagram' || rawPlat === 'youtube' ? rawPlat : 'work';
+          const platform: WorkPlatform = sanitizeWorkPlatform(action.args.platform);
           const format = String(action.args.format ?? 'Document').trim();
           const title = String(action.args.title ?? '').trim();
           const content = String(action.args.content ?? '').trim();
           const tags = String(action.args.tags ?? '').trim();
-          const rawStatus = String(action.args.status ?? 'drafted').toLowerCase();
-          const status: WorkStatus =
-            rawStatus === 'idea' || rawStatus === 'ready' || rawStatus === 'published'
-              ? rawStatus
-              : 'drafted';
+          const status: WorkStatus = sanitizeWorkStatus(action.args.status, 'drafted');
           if (title) {
             void handleCreateWorkItem({
               platform,
@@ -2403,6 +2660,108 @@ export default function App() {
               appliedLabels.push(`Forgot: "${match.content.slice(0, 60)}"`);
             }
           }
+        } else if (action.name === 'stop_desktop_task') {
+          const reason = String(action.args.reason ?? 'Stopped by user.').slice(0, 200);
+          const taskId =
+            typeof action.args.taskId === 'string' ? action.args.taskId : activeDesktopTaskIdRef.current ?? undefined;
+          setDesktopControlSignal({
+            type: 'stop',
+            taskId,
+            runId: typeof action.args.runId === 'string' ? action.args.runId : undefined,
+            reason,
+            nonce: Date.now() + Math.random(),
+          });
+          appliedLabels.push('Stopping Desktop Hands task');
+        } else if (action.name === 'pause_desktop_task') {
+          const reason = String(action.args.reason ?? 'Paused by user.').slice(0, 200);
+          const taskId =
+            typeof action.args.taskId === 'string' ? action.args.taskId : activeDesktopTaskIdRef.current ?? undefined;
+          setDesktopControlSignal({
+            type: 'pause',
+            taskId,
+            runId: typeof action.args.runId === 'string' ? action.args.runId : undefined,
+            reason,
+            nonce: Date.now() + Math.random(),
+          });
+          appliedLabels.push('Pausing Desktop Hands task');
+        } else if (action.name === 'resume_desktop_task') {
+          const taskId =
+            typeof action.args.taskId === 'string' ? action.args.taskId : activeDesktopTaskIdRef.current ?? undefined;
+          setDesktopControlSignal({
+            type: 'resume',
+            taskId,
+            runId: typeof action.args.runId === 'string' ? action.args.runId : undefined,
+            nonce: Date.now() + Math.random(),
+          });
+          appliedLabels.push('Resuming Desktop Hands task');
+        } else if (action.name === 'stop_all_tasks') {
+          const reason = String(action.args.reason ?? 'Emergency stop requested.').slice(0, 200);
+          setDesktopControlSignal({
+            type: 'stop',
+            reason,
+            nonce: Date.now() + Math.random(),
+          });
+          void fetch('/api/jarvis/control', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              intent: 'stop_all_tasks',
+              source: 'voice',
+              reason,
+              bridgeConnected: bridgeConnectedRef.current,
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (Array.isArray(d?.tasks)) setUnifiedTasks(d.tasks);
+            })
+            .catch(() => {});
+          appliedLabels.push('Stopped all active tasks');
+        } else if (
+          action.name === 'stop_current_task' ||
+          action.name === 'get_task_status' ||
+          action.name === 'list_active_tasks'
+        ) {
+          void fetch('/api/jarvis/control', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              intent: action.name,
+              source: 'voice',
+              taskId: typeof action.args.taskId === 'string' ? action.args.taskId : undefined,
+              reason: typeof action.args.reason === 'string' ? action.args.reason : undefined,
+              bridgeConnected: bridgeConnectedRef.current,
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (Array.isArray(d?.tasks)) setUnifiedTasks(d.tasks);
+              if (action.name === 'stop_current_task' && Array.isArray(d?.actions)) {
+                const stopDesk = d.actions.find(
+                  (a: { name?: string }) => a?.name === 'stop_desktop_task'
+                );
+                if (stopDesk) {
+                  setDesktopControlSignal({
+                    type: 'stop',
+                    taskId:
+                      typeof stopDesk.args?.taskId === 'string'
+                        ? stopDesk.args.taskId
+                        : undefined,
+                    reason:
+                      typeof stopDesk.args?.reason === 'string'
+                        ? stopDesk.args.reason
+                        : 'Stopped by user.',
+                    nonce: Date.now() + Math.random(),
+                  });
+                }
+              }
+            })
+            .catch(() => {});
+          appliedLabels.push(
+            action.name === 'stop_current_task'
+              ? 'Stopping current task'
+              : 'Checked active tasks'
+          );
         }
       }
 
@@ -2471,8 +2830,262 @@ export default function App() {
         description: w.description,
         stepCount: w.steps.length,
       })),
+      bridgeConnected: bridgeConnectedRef.current,
     };
   }, []);
+
+  const refreshUnifiedTasks = useCallback(async () => {
+    try {
+      const res = await fetch('/api/jarvis/tasks', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.tasks)) {
+        setUnifiedTasks(data.tasks);
+      }
+      if (
+        typeof data?.recovery?.interruptedCount === 'number' &&
+        data.recovery.interruptedCount > 0 &&
+        !interruptedNoticeDismissed
+      ) {
+        setInterruptedNoticeCount(data.recovery.interruptedCount);
+      }
+    } catch {
+      // Ignore transient offline polls
+    }
+  }, [interruptedNoticeDismissed]);
+
+  useEffect(() => {
+    void refreshUnifiedTasks();
+  }, [refreshUnifiedTasks]);
+
+  useEffect(() => {
+    const intervalMs = unifiedTasks.length > 0 ? 4000 : 25000;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshUnifiedTasks();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [unifiedTasks.length, refreshUnifiedTasks]);
+
+  const handleBridgeConnectionChange = useCallback((connected: boolean) => {
+    bridgeConnectedRef.current = connected;
+  }, []);
+
+  const handleDesktopTaskLifecycleEvent = useCallback(
+    (ev: DesktopTaskLifecycleEvent) => {
+      const targetId = ev.taskId || activeDesktopTaskIdRef.current;
+      if (ev.type === 'started') {
+        void fetch('/api/jarvis/tasks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: ev.name || 'Desktop Hands task',
+            module: 'desktop-hands',
+            capabilityId: 'desktop.dispatch_goal',
+            state: 'running',
+            stage: ev.stage,
+            progressPct: ev.progressPct ?? 12,
+            cancellable: true,
+            idempotent: false,
+            requiresExternalAck: true,
+            externalRefId: ev.externalRefId,
+            source: 'ui',
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.task?.id) {
+              activeDesktopTaskIdRef.current = d.task.id;
+            }
+            void refreshUnifiedTasks();
+          })
+          .catch(() => {});
+        return;
+      }
+      if (!targetId) return;
+
+      if (ev.type === 'progress' || ev.type === 'waiting_for_approval') {
+        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/progress`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            state: ev.type === 'waiting_for_approval' ? 'waiting_for_approval' : 'running',
+            stage: ev.stage,
+            progressPct: ev.progressPct,
+            externalRefId: ev.externalRefId,
+            approvalPrompt: ev.approvalPrompt ?? null,
+          }),
+        })
+          .then(() => refreshUnifiedTasks())
+          .catch(() => {});
+      } else if (ev.type === 'paused') {
+        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: ev.stage }),
+        })
+          .then(() => refreshUnifiedTasks())
+          .catch(() => {});
+      } else if (ev.type === 'resumed') {
+        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/resume`, {
+          method: 'POST',
+        })
+          .then(() => refreshUnifiedTasks())
+          .catch(() => {});
+      } else if (ev.type === 'cancelled') {
+        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/confirm-state`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            state: 'cancelled',
+            message: ev.message || 'Cancellation confirmed.',
+          }),
+        })
+          .then(() => {
+            if (activeDesktopTaskIdRef.current === targetId) {
+              activeDesktopTaskIdRef.current = null;
+            }
+            void refreshUnifiedTasks();
+          })
+          .catch(() => {});
+      } else if (ev.type === 'cancel_failed') {
+        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/progress`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            stage: ev.stage || 'Cancellation could not be confirmed by bridge',
+          }),
+        })
+          .then(() => refreshUnifiedTasks())
+          .catch(() => {});
+      } else if (ev.type === 'completed' || ev.type === 'failed' || ev.type === 'timed_out') {
+        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/confirm-state`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            state: ev.type,
+            message: ev.message || ev.stage,
+            quarantined: ev.quarantined,
+          }),
+        })
+          .then(() => {
+            if (activeDesktopTaskIdRef.current === targetId) {
+              activeDesktopTaskIdRef.current = null;
+            }
+            void refreshUnifiedTasks();
+          })
+          .catch(() => {});
+      }
+    },
+    [refreshUnifiedTasks]
+  );
+
+  const handleTaskBarCancel = useCallback(
+    async (task: JarvisTaskRecord) => {
+      setBusyTaskIds((prev) => new Set(prev).add(task.id));
+      try {
+        await fetch(`/api/jarvis/tasks/${encodeURIComponent(task.id)}/cancel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Cancelled from task status bar.' }),
+        });
+        if (task.module === 'desktop-hands') {
+          setDesktopControlSignal({
+            type: 'stop',
+            taskId: task.id,
+            runId: task.externalRefId,
+            reason: 'Cancelled from task status bar.',
+            nonce: Date.now() + Math.random(),
+          });
+        }
+        await refreshUnifiedTasks();
+      } finally {
+        setBusyTaskIds((prev) => {
+          const next = new Set(prev);
+          next.delete(task.id);
+          return next;
+        });
+      }
+    },
+    [refreshUnifiedTasks]
+  );
+
+  const handleTaskBarPause = useCallback(
+    async (task: JarvisTaskRecord) => {
+      setBusyTaskIds((prev) => new Set(prev).add(task.id));
+      try {
+        await fetch(`/api/jarvis/tasks/${encodeURIComponent(task.id)}/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Paused from task status bar.' }),
+        });
+        if (task.module === 'desktop-hands') {
+          setDesktopControlSignal({
+            type: 'pause',
+            taskId: task.id,
+            runId: task.externalRefId,
+            nonce: Date.now() + Math.random(),
+          });
+        }
+        await refreshUnifiedTasks();
+      } finally {
+        setBusyTaskIds((prev) => {
+          const next = new Set(prev);
+          next.delete(task.id);
+          return next;
+        });
+      }
+    },
+    [refreshUnifiedTasks]
+  );
+
+  const handleTaskBarResume = useCallback(
+    async (task: JarvisTaskRecord) => {
+      setBusyTaskIds((prev) => new Set(prev).add(task.id));
+      try {
+        await fetch(`/api/jarvis/tasks/${encodeURIComponent(task.id)}/resume`, {
+          method: 'POST',
+        });
+        if (task.module === 'desktop-hands') {
+          setDesktopControlSignal({
+            type: 'resume',
+            taskId: task.id,
+            runId: task.externalRefId,
+            nonce: Date.now() + Math.random(),
+          });
+        }
+        await refreshUnifiedTasks();
+      } finally {
+        setBusyTaskIds((prev) => {
+          const next = new Set(prev);
+          next.delete(task.id);
+          return next;
+        });
+      }
+    },
+    [refreshUnifiedTasks]
+  );
+
+  const handleTaskBarStopAll = useCallback(async () => {
+    setDesktopControlSignal({
+      type: 'stop',
+      reason: 'Stop all tasks requested.',
+      nonce: Date.now() + Math.random(),
+    });
+    try {
+      const res = await fetch('/api/jarvis/tasks/cancel-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reason: 'Stop all tasks requested from task status bar.',
+          bridgeConnected: bridgeConnectedRef.current,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data?.tasks)) setUnifiedTasks(data.tasks);
+    } finally {
+      await refreshUnifiedTasks();
+    }
+  }, [refreshUnifiedTasks]);
 
   const activeLanguage = getLanguageOption(voiceConfig.language);
   const activePersona = getPersonaOption(voiceConfig.persona);
@@ -2507,6 +3120,10 @@ export default function App() {
     userName: user?.displayName || undefined,
     wakeWordEnabled: voiceConfig.captureMode === 'Wake "Jarvis"',
     liveVoiceSupported: aiHealth.liveVoiceSupported,
+    geminiStatus: aiHealth.geminiStatus,
+    onGeminiKeyRequired: () => {
+      setApiKeysModalOpen(true);
+    },
     getWorkspaceContext,
     onAction: (action) => {
       applyJarvisActions([action]);
@@ -2775,6 +3392,7 @@ export default function App() {
     setTasks(saved.tasks);
     setMessages(saved.messages);
     setWorkItems(saved.workItems);
+    setMediaAssets(saved.mediaAssets ?? []);
     setWebsites(saved.websites);
     setMemories(saved.memories ?? []);
     setWorkflows(saved.workflows ?? []);
@@ -2863,13 +3481,17 @@ export default function App() {
     []
   );
 
+  const chatInFlightRef = useRef(false);
+  const draftReplyInFlightRef = useRef(false);
+
   const handleSendMessage = async (
     text: string,
     source: 'voice' | 'text' = 'text'
   ) => {
     const trimmed = text.trim();
-    if (!trimmed || thinking) return;
+    if (!trimmed || thinking || chatInFlightRef.current) return;
 
+    chatInFlightRef.current = true;
     setErrorMessage(null);
     const nowLabel = formatNowTime();
     void saveMessageToCloud({
@@ -2881,6 +3503,7 @@ export default function App() {
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setIsOnline(false);
+      chatInFlightRef.current = false;
       await saveMessageToCloud({
         role: 'assistant',
         source: 'system',
@@ -2892,14 +3515,21 @@ export default function App() {
 
     setThinking(true);
     setCpuPercent(42);
+    const chatCtrl = new AbortController();
+    const chatTimer = window.setTimeout(() => chatCtrl.abort(), 45_000);
 
     try {
       const response = await fetch('/api/jarvis/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: chatCtrl.signal,
         body: JSON.stringify({
           message: trimmed,
-          history: messages.slice(-8).map((m) => ({ role: m.role, text: m.text })),
+          history: messages.slice(-14).map((m) => ({ role: m.role, text: m.text })),
+          conversationSummary:
+            typeof window !== 'undefined'
+              ? window.sessionStorage.getItem('jarvis_rolling_summary') || ''
+              : '',
           workspaceContext: getWorkspaceContext(),
           locationPrefs: locationPrefsRef.current,
           voicePrefs: {
@@ -2912,19 +3542,58 @@ export default function App() {
       });
 
       const data = await response.json().catch(() => ({}));
-      if (typeof data.webSearchConfigured === 'boolean') {
+      if (
+        typeof data.webSearchConfigured === 'boolean' ||
+        typeof data.geminiLiveReady === 'boolean'
+      ) {
         setAiHealth((prev) => ({
           ...prev,
-          webSearchConfigured: data.webSearchConfigured,
+          provider: typeof data.provider === 'string' ? data.provider : prev.provider,
+          webSearchConfigured:
+            typeof data.webSearchConfigured === 'boolean'
+              ? data.webSearchConfigured
+              : prev.webSearchConfigured,
+          webSearchProvider:
+            typeof data.searchProvider === 'string'
+              ? data.searchProvider
+              : prev.webSearchProvider,
+          webSearchProviders: Array.isArray(data.webSearchProviders)
+            ? data.webSearchProviders.map(String)
+            : prev.webSearchProviders,
+          liveVoiceSupported:
+            typeof data.geminiLiveReady === 'boolean'
+              ? data.geminiLiveReady
+              : prev.liveVoiceSupported,
           checked: true,
         }));
       }
       if (!response.ok) {
+        if (response.status === 429 || response.status === 401 || response.status === 403) {
+          void fetch('/api/providers/status', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((pData) => {
+              if (pData && typeof pData.aiConfigured === 'boolean') {
+                applyProvidersStatus(pData as PublicProvidersStatus);
+              }
+            })
+            .catch(() => {});
+        }
         throw new Error(data.error || 'Jarvis Neural Core request failed.');
       }
 
       if (typeof data.latencyMs === 'number') {
         setLatencyMs(Math.max(12, Math.min(999, Math.round(data.latencyMs / 20))));
+      }
+      if (typeof data.rollingSummary === 'string' && typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem('jarvis_rolling_summary', data.rollingSummary);
+        } catch {
+          // ignore storage quota
+        }
+      }
+
+      if (Array.isArray(data.tasks)) {
+        setUnifiedTasks(data.tasks);
       }
 
       const actions: JarvisAction[] = Array.isArray(data.actions)
@@ -2964,12 +3633,17 @@ export default function App() {
         void speakMessage(botMsg);
       }
     } catch (err: unknown) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
       setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach Jarvis Neural Core.'
+        isAbort
+          ? 'Jarvis request timed out after 45 seconds. Please try again.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to reach Jarvis Neural Core.'
       );
     } finally {
+      window.clearTimeout(chatTimer);
+      chatInFlightRef.current = false;
       setThinking(false);
       setCpuPercent(28);
     }
@@ -2983,12 +3657,17 @@ export default function App() {
   };
 
   const handleDraftReplyWithJarvis = async (comm: CommItem) => {
+    if (draftReplyInFlightRef.current) return;
+    draftReplyInFlightRef.current = true;
     setErrorMessage(null);
     setThinking(true);
+    const draftCtrl = new AbortController();
+    const draftTimer = window.setTimeout(() => draftCtrl.abort(), 30_000);
     try {
       const response = await fetch('/api/jarvis/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: draftCtrl.signal,
         body: JSON.stringify({
           message: `Write only the body text for a concise, polite email reply to ${comm.sender} (${comm.senderEmail || 'unknown email'}) regarding "${comm.subject || comm.message}". Do not include Subject: or explanations.`,
           history: [],
@@ -3014,10 +3693,17 @@ export default function App() {
         true
       );
     } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
       setErrorMessage(
-        err instanceof Error ? err.message : 'Unable to draft reply.'
+        isAbort
+          ? 'Draft reply timed out after 30 seconds. Please retry.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to draft reply.'
       );
     } finally {
+      window.clearTimeout(draftTimer);
+      draftReplyInFlightRef.current = false;
       setThinking(false);
     }
   };
@@ -3138,16 +3824,25 @@ export default function App() {
 
   if (needsAuth) {
     return (
-      <SignedOutLaunchScreen
-        onSignIn={handleLogin}
-        onSignInRedirect={handleLoginRedirect}
-        onContinueLocalDev={
-          isLocalDevAvailable() ? handleEnterOfflineLocalMode : undefined
-        }
-        isSigningIn={isLoggingIn}
-        notice={authNotice}
-        popupBlocked={popupBlocked}
-      />
+      <>
+        <SignedOutLaunchScreen
+          onSignIn={handleLogin}
+          onSignInRedirect={handleLoginRedirect}
+          onContinueLocalDev={
+            isLocalDevAvailable() ? handleEnterOfflineLocalMode : undefined
+          }
+          isSigningIn={isLoggingIn}
+          notice={authNotice}
+          popupBlocked={popupBlocked}
+        />
+        <FirstRunWizard
+          open={firstRunOpen}
+          onClose={() => setFirstRunOpen(false)}
+          isSignedIn={false}
+          isSigningIn={isLoggingIn}
+          onSignIn={() => void handleLogin()}
+        />
+      </>
     );
   }
 
@@ -3179,12 +3874,24 @@ export default function App() {
           aiProvider={aiHealth.provider}
           webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
           onOpenSetupModal={() => setSetupModalOpen(true)}
+          onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
           onRunMorningRoutine={handleRunMorningRoutine}
           notifications={notifications}
           onMarkAllRead={() =>
             setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
           }
           onSelectNotification={handleSelectNotification}
+        />
+
+        <UnifiedTaskStatusBar
+          tasks={unifiedTasks}
+          interruptedNoticeCount={interruptedNoticeDismissed ? 0 : interruptedNoticeCount}
+          busyTaskIds={busyTaskIds}
+          onDismissInterruptedNotice={() => setInterruptedNoticeDismissed(true)}
+          onCancelTask={handleTaskBarCancel}
+          onPauseTask={handleTaskBarPause}
+          onResumeTask={handleTaskBarResume}
+          onStopAll={handleTaskBarStopAll}
         />
 
         <main className="flex-1 p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -3207,6 +3914,9 @@ export default function App() {
             onDeleteWorkflow={handleDeleteWorkflow}
             onIncrementWorkflowRun={handleIncrementWorkflowRun}
             onTaskCompleted={handleDesktopTaskCompleted}
+            controlSignal={desktopControlSignal}
+            onBridgeConnectionChange={handleBridgeConnectionChange}
+            onTaskLifecycleEvent={handleDesktopTaskLifecycleEvent}
           />
 
           {/* Left 4 Columns: Daily Briefing & Task Manager */}
@@ -3352,14 +4062,26 @@ export default function App() {
               }}
               webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
               webSearchChecked={aiHealth.checked}
+              webSearchProvider={aiHealth.webSearchProvider}
+              geminiLiveReady={!aiHealth.checked || aiHealth.liveVoiceSupported}
+              geminiStatus={aiHealth.geminiStatus}
               isOnline={isOnline}
               locationPrefs={locationPrefs}
               onOpenSetupModal={() => setSetupModalOpen(true)}
+              onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
             />
 
-            <CreatorWorkHubCard
+            <SocialCommandCenter
               items={workItems}
               busy={thinking}
+              userId={user?.uid ?? null}
+              isLocalDevUser={isLocalDevUser}
+              mediaAssets={mediaAssets}
+              workspaceConnected={Boolean(accessToken)}
+              onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
+              onAssetUploaded={handleAddMediaAsset}
+              onRenameMediaAsset={handleRenameMediaAsset}
+              onDeleteMediaAsset={handleDeleteMediaAsset}
               onCreateBlank={(payload) => void handleCreateWorkItem(payload)}
               onAskJarvisCreate={({ platform, format, topic }) => {
                 void handleSendMessage(
@@ -3371,7 +4093,7 @@ export default function App() {
               onDeleteItem={(id) => void handleDeleteWorkItem(id)}
               onPushToTasks={(item) =>
                 void handleAddTask(
-                  `${item.platform === 'instagram' ? 'IG' : item.platform === 'youtube' ? 'YT' : 'Work'}: ${item.title}`,
+                  `${WORK_PLATFORM_SHORT_LABELS[item.platform]}: ${item.title}`,
                   'Today'
                 )
               }
@@ -3380,7 +4102,7 @@ export default function App() {
                   {
                     to: '',
                     recipientName: 'Partner / Client',
-                    subject: `${item.platform === 'instagram' ? 'Instagram' : item.platform === 'youtube' ? 'YouTube' : 'Project'}: ${item.title}`,
+                    subject: `${item.platform === 'work' ? 'Project' : WORK_PLATFORM_LABELS[item.platform]}: ${item.title}`,
                     body: item.content || `Sharing details for ${item.title}.`,
                   },
                   true
@@ -3396,6 +4118,8 @@ export default function App() {
               onChange={handleVoiceConfigChange}
               onTestVoice={handleTestVoice}
               testingVoice={speakingMessageId === 'voice-preview'}
+              geminiLiveReady={!aiHealth.checked || aiHealth.liveVoiceSupported}
+              onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
             />
 
             <TaskShortcutsCard
@@ -3497,7 +4221,9 @@ export default function App() {
         aiConfigured={aiHealth.aiConfigured}
         aiProvider={aiHealth.provider}
         liveVoiceSupported={aiHealth.liveVoiceSupported}
+        geminiStatus={aiHealth.geminiStatus}
         webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
+        webSearchProviders={aiHealth.webSearchProviders}
         isOnline={isOnline}
         locationPrefs={locationPrefs}
         onUpdateLocationPrefs={handleUpdateLocationPrefs}
@@ -3506,6 +4232,7 @@ export default function App() {
           setSetupModalOpen(false);
           void handleLogin();
         }}
+        onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
         onOpenDesktopHandsSetup={() => {
           setSetupModalOpen(false);
           setActiveSection('desktop-hands');
@@ -3516,6 +4243,36 @@ export default function App() {
               ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }, 120);
         }}
+        onOpenFirstRunWizard={() => {
+          setSetupModalOpen(false);
+          setFirstRunOpen(true);
+        }}
+      />
+
+      <FirstRunWizard
+        open={firstRunOpen}
+        onClose={() => setFirstRunOpen(false)}
+        userEmail={user?.email}
+        userName={user?.displayName}
+        isSignedIn={!needsAuth && !user?.isLocalDev}
+        isSigningIn={isLoggingIn}
+        onSignIn={() => void handleLogin()}
+        onOpenDesktopHands={() => {
+          setActiveSection('desktop-hands');
+          setHandsSetupNonce((n) => n + 1);
+          window.setTimeout(() => {
+            document
+              .getElementById('desktop-hands')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
+        }}
+      />
+
+      <ApiKeysProvidersModal
+        open={apiKeysModalOpen}
+        onClose={() => setApiKeysModalOpen(false)}
+        status={providersStatus}
+        onStatusUpdated={applyProvidersStatus}
       />
 
       <MemoryManagerDrawer

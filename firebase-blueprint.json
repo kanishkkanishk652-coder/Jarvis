@@ -184,7 +184,7 @@
         },
         "platform": {
           "type": "string",
-          "enum": ["instagram", "youtube", "work"],
+          "enum": ["instagram", "youtube", "facebook", "linkedin", "x", "pinterest", "threads", "work"],
           "maxLength": 24
         },
         "format": {
@@ -209,6 +209,65 @@
           "type": "string",
           "enum": ["idea", "drafted", "ready", "published"],
           "maxLength": 24
+        },
+        "mediaAssets": {
+          "type": "array",
+          "description": "Optional bounded metadata references (up to 10) for attached media assets; never base64 blobs."
+        },
+        "platformVariants": {
+          "type": "array",
+          "description": "Optional bounded array (up to 10) of per-platform adapted content variants."
+        },
+        "publishingJobs": {
+          "type": "array",
+          "description": "Optional bounded array (up to 10) of publishing job summaries for quick display."
+        },
+        "connectedAccountId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scheduledAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "externalPostId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "externalPostUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https?://[^\\s]+$"
+        },
+        "technicalValidation": {
+          "type": "object",
+          "description": "Optional video/media technical validation snapshot."
+        },
+        "derivativeAssetIds": {
+          "type": "array",
+          "description": "Optional bounded list (up to 20) of derived asset IDs."
+        },
+        "thumbnailAssetId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subtitleAssetId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -308,6 +367,356 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "name", "description", "steps", "checkpointCount", "runCount", "createdAt", "updatedAt"]
+    },
+    "SocialAccount": {
+      "title": "SocialAccount",
+      "description": "Connected social media account metadata for a user (never stores OAuth tokens or secrets).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["instagram", "youtube", "facebook", "linkedin", "x", "pinterest", "threads"],
+          "maxLength": 24
+        },
+        "handle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "status": {
+          "type": "string",
+          "enum": ["connected", "disconnected", "expired", "pending_review"],
+          "maxLength": 24
+        },
+        "externalAccountId": { "type": "string", "maxLength": 128 },
+        "profileUrl": { "type": "string", "maxLength": 2048, "pattern": "^https?://[^\\s]+$" },
+        "avatarUrl": { "type": "string", "maxLength": 2048, "pattern": "^https?://[^\\s]+$" },
+        "scopes": { "type": "array" },
+        "capabilities": { "type": "object" },
+        "tokenExpiresAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "connectedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "platform", "handle", "displayName", "status", "createdAt", "updatedAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Metadata record for uploaded or locally stored creator media (binary content lives in Storage or IndexedDB, never Firestore).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workItemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": {
+          "type": "string",
+          "enum": ["video", "image", "audio", "subtitle", "thumbnail", "document"],
+          "maxLength": 24
+        },
+        "storage": {
+          "type": "string",
+          "enum": ["local_indexeddb", "firebase_storage", "external_url"],
+          "maxLength": 32
+        },
+        "assetRole": {
+          "type": "string",
+          "enum": ["original", "converted", "thumbnail", "cover", "subtitle", "generated"],
+          "maxLength": 24
+        },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "originalFileName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "storagePath": { "type": "string", "maxLength": 512 },
+        "downloadUrl": { "type": "string", "maxLength": 2048, "pattern": "^https?://[^\\s]+$" },
+        "localKey": { "type": "string", "maxLength": 240 },
+        "checksum": { "type": "string", "maxLength": 128 },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "durationSec": { "type": "number" },
+        "videoMetadata": { "type": "object" },
+        "technicalValidation": { "type": "object" },
+        "isDerivative": { "type": "boolean" },
+        "sourceAssetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "derivativeAssetIds": {
+          "type": "array",
+          "description": "Optional bounded list (up to 20) of derived/attached asset IDs linked to this original asset."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "kind", "storage", "fileName", "mimeType", "sizeBytes", "createdAt", "updatedAt"]
+    },
+    "PublishingJob": {
+      "title": "PublishingJob",
+      "description": "Tracked social media publishing or scheduling job for a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workItemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platform": {
+          "type": "string",
+          "enum": ["instagram", "youtube", "facebook", "linkedin", "x", "pinterest", "threads"],
+          "maxLength": 24
+        },
+        "variantId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "connectedAccountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "queued", "scheduled", "publishing", "published", "failed", "cancelled", "needs_approval"],
+          "maxLength": 24
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["api", "assisted_bridge", "manual"],
+          "maxLength": 24
+        },
+        "scheduledAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "startedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "completedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "attempts": { "type": "number" },
+        "maxAttempts": { "type": "number" },
+        "lastError": { "type": "string", "maxLength": 400 },
+        "externalPostId": { "type": "string", "maxLength": 128 },
+        "externalPostUrl": { "type": "string", "maxLength": 2048, "pattern": "^https?://[^\\s]+$" },
+        "approvedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "platform", "status", "attempts", "createdAt", "updatedAt"]
+    },
+    "SocialCampaign": {
+      "title": "SocialCampaign",
+      "description": "Multi-platform social media campaign grouping related WorkItems.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "objective": { "type": "string", "maxLength": 240 },
+        "status": {
+          "type": "string",
+          "enum": ["planning", "active", "paused", "completed"],
+          "maxLength": 24
+        },
+        "platforms": { "type": "array" },
+        "workItemIds": { "type": "array" },
+        "startDate": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "endDate": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "tags": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "status", "platforms", "createdAt", "updatedAt"]
+    },
+    "SocialAnalytics": {
+      "title": "SocialAnalytics",
+      "description": "Snapshot performance metrics for a published social post or campaign.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workItemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platform": {
+          "type": "string",
+          "enum": ["instagram", "youtube", "facebook", "linkedin", "x", "pinterest", "threads"],
+          "maxLength": 24
+        },
+        "externalPostId": { "type": "string", "maxLength": 128 },
+        "period": {
+          "type": "string",
+          "enum": ["lifetime", "24h", "7d", "30d", "custom"],
+          "maxLength": 24
+        },
+        "impressions": { "type": "number" },
+        "reach": { "type": "number" },
+        "views": { "type": "number" },
+        "likes": { "type": "number" },
+        "comments": { "type": "number" },
+        "shares": { "type": "number" },
+        "saves": { "type": "number" },
+        "clicks": { "type": "number" },
+        "watchTimeSec": { "type": "number" },
+        "avgViewDurationSec": { "type": "number" },
+        "engagementRate": { "type": "number" },
+        "followerDelta": { "type": "number" },
+        "capturedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "source": { "type": "string", "enum": ["api", "manual"], "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "platform", "capturedAt", "createdAt", "updatedAt"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Stage 7 registered Jarvis client device metadata for real-time multi-device presence (never stores secrets or lease tokens).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["web", "windows", "android"],
+          "maxLength": 16
+        },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "appVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "capabilities": {
+          "type": "array",
+          "description": "Bounded list (up to 32) of allow-listed device capability strings."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"],
+          "maxLength": 16
+        },
+        "online": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "deviceType",
+        "displayName",
+        "appVersion",
+        "capabilities",
+        "status",
+        "online",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudTask": {
+      "title": "CloudTask",
+      "description": "Stage 7 real-time mirror of a multi-device control-plane task (no secrets, credentials, or plaintext lease tokens).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByDeviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetDeviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "claimedByDeviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "desktop.skill_run",
+            "desktop.action_batch",
+            "desktop.capture_preview",
+            "browser.navigate",
+            "browser.action",
+            "perception.snapshot",
+            "task.status_ping",
+            "windows.health_check"
+          ],
+          "maxLength": 48
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "QUEUED",
+            "CLAIMED",
+            "RUNNING",
+            "WAITING_FOR_APPROVAL",
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+            "EXPIRED"
+          ],
+          "maxLength": 32
+        },
+        "requiresLocalApproval": { "type": "boolean" },
+        "approvalState": {
+          "type": "string",
+          "enum": [
+            "not_required",
+            "pending_local_approval",
+            "approved_locally",
+            "denied_locally"
+          ],
+          "maxLength": 32
+        },
+        "progressPct": { "type": "number" },
+        "stage": { "type": "string", "maxLength": 120 },
+        "resultSummary": { "type": "string", "maxLength": 400 },
+        "errorCode": { "type": "string", "maxLength": 48 },
+        "errorMessage": { "type": "string", "maxLength": 400 },
+        "idempotencyKey": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "supervisorTaskId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leaseExpiresAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "createdByDeviceId",
+        "targetDeviceId",
+        "taskType",
+        "state",
+        "requiresLocalApproval",
+        "approvalState",
+        "progressPct",
+        "stage",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -338,6 +747,34 @@
     "/users/{userId}/workflows/{workflowId}": {
       "schema": { "$ref": "#/entities/SavedWorkflow" },
       "description": "Per-user synced recorded Desktop Hands workflows."
+    },
+    "/users/{userId}/socialAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/SocialAccount" },
+      "description": "Per-user connected social media account metadata (no secrets/tokens)."
+    },
+    "/users/{userId}/mediaAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Per-user media asset metadata references."
+    },
+    "/users/{userId}/publishingJobs/{jobId}": {
+      "schema": { "$ref": "#/entities/PublishingJob" },
+      "description": "Per-user social publishing and scheduling job records."
+    },
+    "/users/{userId}/socialCampaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/SocialCampaign" },
+      "description": "Per-user multi-platform social campaigns."
+    },
+    "/users/{userId}/socialAnalytics/{analyticsId}": {
+      "schema": { "$ref": "#/entities/SocialAnalytics" },
+      "description": "Per-user social analytics snapshots."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "Stage 7.1 owner-read-only placeholder for registered Jarvis client devices (direct client writes denied; authenticated REST API is authoritative until trusted server-side mirroring is enabled)."
+    },
+    "/users/{userId}/cloudTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/CloudTask" },
+      "description": "Stage 7.1 owner-read-only placeholder for control-plane tasks (direct client writes denied; authenticated REST API is authoritative until trusted server-side mirroring is enabled)."
     }
   }
 }

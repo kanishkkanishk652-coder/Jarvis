@@ -9,37 +9,63 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  captureBridgeScreen,
   captureVideoFrame,
-  checkBridgeHealth,
   clearSavedBridgeConfig,
   compressImageFile,
   computeFrameFingerprint,
   DEFAULT_ALLOWED_ORIGINS,
   DEFAULT_BRIDGE_URL,
-  executeBridgeAction,
-  executeBridgeActionsBatch,
+  executeBrowserBatch,
   formatActionLabel,
+  formatModeLabel,
   formatPlatformLabel,
   hasCoordinates,
+  hybridStepToAction,
+  isExecutableLocalVisionStep,
+  normalizePairingToken,
   readSavedBridgeConfig,
+  recordSkillRun,
+  requestHybridPlan,
   REQUIRED_BRIDGE_VERSION,
-  resumeBridge,
-  rotateBridgeToken,
   sanitizePlannedActions,
-  stopBridge,
+  saveCompiledSkill,
+  SkillConflictError,
+  SkillParameterError,
+  suggestSkillParams,
   validateBridgeUrl,
   writeSavedBridgeConfig,
   type BridgeActionResult,
+  type SuggestedSkillParameter,
 } from '../lib/desktopHands';
+import { DesktopExecutionProviderManager } from '../lib/desktopExecutionProvider';
+import { auth } from '../lib/firebase';
+import {
+  CloudTaskReceiver,
+  ControlPlaneApiError,
+  createNativeControlPlaneTransport,
+  registerControlPlaneDevice,
+  rotateControlPlaneDeviceCredential,
+  type CloudTaskTransport,
+} from '../lib/controlPlaneClient';
+import { createTauriNativeAdapter } from '../lib/tauriNativeAdapter';
+import type { CloudTaskRecord, DeviceCapability } from '../types/controlPlane';
 import { loadWorkflowCheckpoints } from '../lib/workflowCheckpoints';
 import type {
+  AmbiguousSkillCandidate,
+  BridgeWsEvent,
+  BrowserCdpStatus,
+  DesktopControlSignal,
   DesktopHandsAction,
   DesktopHandsFrame,
   DesktopHandsMode,
   DesktopHandsRunPolicy,
   DesktopHandsSpeed,
   DesktopHandsStep,
+  DesktopTaskLifecycleEvent,
+  ExecutionModePhase,
+  ExecutionTelemetry,
+  HybridBridgeCapabilities,
+  HybridPlanStep,
   IncomingWorkflowRun,
   SavedWorkflow,
   VoiceGestureConfig,
@@ -50,6 +76,9 @@ import {
   DesktopHandsWorkflowsView,
   type CheckpointMap,
 } from './DesktopHandsWorkflowViews';
+import { DesktopHandsSkillsLibrary } from './DesktopHandsSkillsLibrary';
+import { BrowserCdpSection } from './BrowserCdpSection';
+import { PerceptionStatusStrip } from './PerceptionStatusStrip';
 
 interface IncomingDesktopTask {
   goal: string;
@@ -86,6 +115,9 @@ interface DesktopHandsPanelProps {
     outcome: string;
     stepsSummary: string[];
   }) => void;
+  controlSignal?: DesktopControlSignal | null;
+  onBridgeConnectionChange?: (connected: boolean) => void;
+  onTaskLifecycleEvent?: (event: DesktopTaskLifecycleEvent) => void;
 }
 
 type SetupOsTab = 'windows' | 'mac' | 'terminal';
@@ -177,22 +209,25 @@ export function DesktopHandsPanel({
   onDeleteWorkflow,
   onIncrementWorkflowRun,
   onTaskCompleted,
+  controlSignal,
+  onBridgeConnectionChange,
+  onTaskLifecycleEvent,
 }: DesktopHandsPanelProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mode, setMode] = useState<DesktopHandsMode>('hands');
   const [runPolicy, setRunPolicy] = useState<DesktopHandsRunPolicy>(readStoredPolicy);
   const [speedMode, setSpeedMode] = useState<DesktopHandsSpeed>(readStoredSpeed);
-  const [maxSteps, setMaxSteps] = useState<number>(25);
+  const [maxSteps, setMaxSteps] = useState<number>(6);
   const [goal, setGoal] = useState('');
 
-  // Local bridge connection (token stays in memory unless the user opts into "Remember this PC")
+  // Local bridge connection (URL can be remembered; pairing token stays strictly in memory)
   const [bridgeUrl, setBridgeUrl] = useState(() => readSavedBridgeConfig()?.url ?? DEFAULT_BRIDGE_URL);
-  const [bridgeToken, setBridgeToken] = useState(() => readSavedBridgeConfig()?.token ?? '');
-  const [rememberDevice, setRememberDevice] = useState(() => Boolean(readSavedBridgeConfig()));
+  const [bridgeToken, setBridgeToken] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(() => Boolean(readSavedBridgeConfig()?.url));
   const [showToken, setShowToken] = useState(false);
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [bridgeConnecting, setBridgeConnecting] = useState(false);
-  const [autoConnecting, setAutoConnecting] = useState(() => Boolean(readSavedBridgeConfig()));
+  const [autoConnecting, setAutoConnecting] = useState(false);
   const [bridgePersistent, setBridgePersistent] = useState(false);
   const [rotatingToken, setRotatingToken] = useState(false);
   const [bridgePlatform, setBridgePlatform] = useState<string | undefined>(undefined);
@@ -262,8 +297,71 @@ export function DesktopHandsPanel({
   bridgeConnectedRef.current = bridgeConnected;
   const bridgeHaltedRef = useRef(bridgeHalted);
   bridgeHaltedRef.current = bridgeHalted;
+  const [bridgeSupportsHybrid, setBridgeSupportsHybrid] = useState(false);
+  const [bridgeModes, setBridgeModes] = useState<HybridBridgeCapabilities | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [saveSkillCandidate, setSaveSkillCandidate] = useState<{
+    goal: string;
+    name: string;
+    description: string;
+    triggersText: string;
+    aliasesText: string;
+    variablesText: string;
+    strategy: 'direct' | 'ui' | 'hybrid' | 'vision';
+    steps: HybridPlanStep[];
+    configOpen: boolean;
+    saved: boolean;
+    saving: boolean;
+    suggesting?: boolean;
+    suggestedParams?: SuggestedSkillParameter[];
+    overwritePrompt?: string | null;
+  } | null>(null);
+  const [ambiguousSkills, setAmbiguousSkills] = useState<AmbiguousSkillCandidate[]>([]);
+  const [activeSkillName, setActiveSkillName] = useState<string | null>(null);
+  const [skillParamPrompt, setSkillParamPrompt] = useState<{
+    goal: string;
+    skillId?: string;
+    skillName: string;
+    code: string;
+    error: string;
+    missingParameters: string[];
+    invalidParameters: Array<{ name: string; reason: string }>;
+    values: Record<string, string>;
+  } | null>(null);
+  const [skillsRefreshKey, setSkillsRefreshKey] = useState(0);
+  const [browserCdpStatus, setBrowserCdpStatus] = useState<BrowserCdpStatus | null>(null);
+  const browserCdpStatusRef = useRef<BrowserCdpStatus | null>(null);
+  browserCdpStatusRef.current = browserCdpStatus;
+  const [browserTaskState, setBrowserTaskState] = useState<{
+    taskId?: string | null;
+    label?: string | null;
+    progressPct?: number;
+  } | null>(null);
+  const [lastPlanBadge, setLastPlanBadge] = useState<string | null>(null);
+  const [engineMode, setEngineMode] = useState<ExecutionModePhase>('idle');
+  const [activeWindowTitle, setActiveWindowTitle] = useState<string>('');
+  const [runTelemetry, setRunTelemetry] = useState<ExecutionTelemetry | null>(null);
   const bridgeSupportsBatchRef = useRef(bridgeSupportsBatch);
   bridgeSupportsBatchRef.current = bridgeSupportsBatch;
+  const bridgeSupportsHybridRef = useRef(bridgeSupportsHybrid);
+  bridgeSupportsHybridRef.current = bridgeSupportsHybrid;
+  const bridgeModesRef = useRef<HybridBridgeCapabilities | null>(bridgeModes);
+  bridgeModesRef.current = bridgeModes;
+  const providerManagerRef = useRef<DesktopExecutionProviderManager | null>(null);
+  if (!providerManagerRef.current) {
+    providerManagerRef.current = new DesktopExecutionProviderManager();
+  }
+  const cloudReceiverRef = useRef<CloudTaskReceiver | null>(null);
+  const cloudDeviceCredRef = useRef<string | null>(null);
+  const cloudDeviceIdRef = useRef<string>('win-desktop-bridge');
+  const pendingCloudApprovalRef = useRef<((approved: boolean) => void) | null>(null);
+  const [pendingCloudApproval, setPendingCloudApproval] = useState<CloudTaskRecord | null>(null);
+  const hybridQueueRef = useRef<{
+    runId: number;
+    wsRunId: string;
+    goal: string;
+    remaining: HybridPlanStep[];
+  } | null>(null);
   const bridgePlatformRef = useRef(bridgePlatform);
   bridgePlatformRef.current = bridgePlatform;
   const displayStreamRef = useRef(activeDisplayStream);
@@ -275,13 +373,74 @@ export function DesktopHandsPanel({
   const goalInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastIncomingNonceRef = useRef<number>(0);
+  const lastControlNonceRef = useRef<number>(0);
   const lastFrameHashRef = useRef<string>('');
+  const activeTaskIdRef = useRef<string | undefined>(undefined);
+  const pauseRequestedRef = useRef<boolean>(false);
+  const onTaskLifecycleEventRef = useRef(onTaskLifecycleEvent);
+  onTaskLifecycleEventRef.current = onTaskLifecycleEvent;
+  const onBridgeConnectionChangeRef = useRef(onBridgeConnectionChange);
+  onBridgeConnectionChangeRef.current = onBridgeConnectionChange;
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const setPhaseSynced = useCallback(
     (next: 'idle' | 'capturing' | 'planning' | 'awaiting' | 'executing' | 'done') => {
+      const prev = phaseRef.current;
       phaseRef.current = next;
       setPhase(next);
+      const emit = onTaskLifecycleEventRef.current;
+      if (!emit || prev === next) return;
+      const taskName = activeGoalRef.current || activeWorkflowRef.current?.name || 'Desktop Hands task';
+      const activeRunId = hybridQueueRef.current?.wsRunId;
+      if (next === 'capturing' && (prev === 'idle' || prev === 'done')) {
+        pauseRequestedRef.current = false;
+        emit({
+          type: 'started',
+          name: taskName,
+          stage: 'Capturing screen',
+          progressPct: 12,
+          externalRefId: activeRunId,
+        });
+      } else if (next === 'planning') {
+        emit({
+          type: 'progress',
+          taskId: activeTaskIdRef.current,
+          name: taskName,
+          stage: 'Planning next action',
+          progressPct: 35,
+          externalRefId: activeRunId,
+        });
+      } else if (next === 'awaiting') {
+        emit({
+          type: 'waiting_for_approval',
+          taskId: activeTaskIdRef.current,
+          name: taskName,
+          stage: 'Waiting for user approval',
+          progressPct: 55,
+          externalRefId: activeRunId,
+          approvalPrompt: 'Review and approve the next desktop action.',
+        });
+      } else if (next === 'executing') {
+        emit({
+          type: 'progress',
+          taskId: activeTaskIdRef.current,
+          name: taskName,
+          stage: 'Executing on desktop',
+          progressPct: 75,
+          externalRefId: activeRunId,
+        });
+      } else if (next === 'done') {
+        emit({
+          type: 'completed',
+          taskId: activeTaskIdRef.current,
+          name: taskName,
+          stage: 'Completed',
+          progressPct: 100,
+          externalRefId: activeRunId,
+          message: 'Desktop Hands task finished.',
+        });
+        activeTaskIdRef.current = undefined;
+      }
     },
     []
   );
@@ -368,40 +527,142 @@ export function DesktopHandsPanel({
     }
   }, []);
 
+  useEffect(() => {
+    onBridgeConnectionChangeRef.current?.(bridgeConnected);
+  }, [bridgeConnected]);
+
   const handleStop = useCallback(
-    (reason = 'Stopped by user.') => {
+    (reason = 'Stopped by user.', explicitTaskId?: string) => {
+      const targetTaskId = explicitTaskId || activeTaskIdRef.current;
+      const taskName = activeGoalRef.current || activeWorkflowRef.current?.name || 'Desktop Hands task';
       runIdRef.current += 1;
+      pauseRequestedRef.current = false;
       queuedVoiceGoalRef.current = null;
       queuedWorkflowRef.current = null;
       activeGoalRef.current = '';
       activeWorkflowRef.current = null;
+      const activeWsRunId = hybridQueueRef.current?.wsRunId;
+      hybridQueueRef.current = null;
       setActiveWorkflow(null);
       setWorkflowPauseReason(null);
       setSensitiveInputDraft('');
       clearTimersAndAbort();
       setPhaseSynced('idle');
+      setEngineMode('stopped');
       setPendingStepId(null);
       setStatusMessage(reason);
-      if (bridgeConnectedRef.current && bridgeTokenRef.current) {
-        void stopBridge(bridgeUrlRef.current, bridgeTokenRef.current);
-        bridgeHaltedRef.current = true;
-        setBridgeHalted(true);
+      const emit = onTaskLifecycleEventRef.current;
+      const manager = providerManagerRef.current;
+      if (manager && bridgeConnectedRef.current && bridgeTokenRef.current) {
+        void manager.cancel(targetTaskId || 'desktop-task', reason, activeWsRunId).then((res) => {
+          if (res.ok) {
+            bridgeHaltedRef.current = true;
+            setBridgeHalted(true);
+            emit?.({
+              type: 'cancelled',
+              taskId: targetTaskId,
+              name: taskName,
+              stage: 'Cancelled',
+              externalRefId: activeWsRunId,
+              message: reason,
+            });
+            activeTaskIdRef.current = undefined;
+          } else {
+            emit?.({
+              type: 'cancel_failed',
+              taskId: targetTaskId,
+              name: taskName,
+              stage: 'Cancel could not be confirmed by bridge',
+              externalRefId: activeWsRunId,
+              message: res.error || 'Local Desktop Hands bridge did not confirm cancellation.',
+            });
+          }
+        });
+      } else {
+        emit?.({
+          type: 'cancelled',
+          taskId: targetTaskId,
+          name: taskName,
+          stage: 'Cancelled locally (bridge not connected)',
+          externalRefId: activeWsRunId,
+          message: reason,
+        });
+        activeTaskIdRef.current = undefined;
       }
     },
     [clearTimersAndAbort, setPhaseSynced]
   );
 
-  // Cleanup on unmount
+  // React to remote Stop / Pause / Resume signals from chat, voice, or UnifiedTaskStatusBar
+  useEffect(() => {
+    if (!controlSignal || controlSignal.nonce === lastControlNonceRef.current) return;
+    lastControlNonceRef.current = controlSignal.nonce;
+    if (controlSignal.type === 'stop') {
+      handleStop(controlSignal.reason || 'Stopped by control command.', controlSignal.taskId);
+    } else if (controlSignal.type === 'pause') {
+      pauseRequestedRef.current = true;
+      void providerManagerRef.current?.pause(
+        controlSignal.taskId || activeTaskIdRef.current || 'desktop-task',
+        controlSignal.reason
+      );
+      setStatusMessage(
+        controlSignal.reason ||
+          'Pause requested — Desktop Hands will hold at the next safe checkpoint.'
+      );
+      onTaskLifecycleEventRef.current?.({
+        type: 'paused',
+        taskId: controlSignal.taskId || activeTaskIdRef.current,
+        name: activeGoalRef.current || activeWorkflowRef.current?.name || 'Desktop Hands task',
+        stage: 'Paused at safe checkpoint',
+        message: 'Pause requested locally.',
+      });
+    } else if (controlSignal.type === 'resume') {
+      pauseRequestedRef.current = false;
+      if (bridgeConnectedRef.current && bridgeHaltedRef.current) {
+        void providerManagerRef.current?.resume(
+          controlSignal.taskId || activeTaskIdRef.current || 'desktop-task'
+        );
+      }
+      setStatusMessage('Resumed Desktop Hands.');
+      onTaskLifecycleEventRef.current?.({
+        type: 'resumed',
+        taskId: controlSignal.taskId || activeTaskIdRef.current,
+        name: activeGoalRef.current || activeWorkflowRef.current?.name || 'Desktop Hands task',
+        stage: 'Resumed',
+        message: 'Resumed.',
+      });
+    }
+  }, [controlSignal, handleStop]);
+
+  // Subscribe to execution provider status updates & cleanup on unmount
   useEffect(() => {
     mountedRef.current = true;
+    const manager = providerManagerRef.current;
+    const unsubStatus = manager?.onStatusChange((status) => {
+      if (!mountedRef.current) return;
+      setWsConnected(status.wsConnected);
+      if (typeof status.halted === 'boolean') {
+        bridgeHaltedRef.current = status.halted;
+        setBridgeHalted(status.halted);
+      }
+    });
     return () => {
       mountedRef.current = false;
+      unsubStatus?.();
       autoConnectCancelRef.current?.();
-      runIdRef.current += 1;
-      clearTimersAndAbort();
-      if (bridgeConnectedRef.current && bridgeTokenRef.current) {
-        void stopBridge(bridgeUrlRef.current, bridgeTokenRef.current);
+      cloudReceiverRef.current?.stop();
+      cloudReceiverRef.current = null;
+      if (pendingCloudApprovalRef.current) {
+        pendingCloudApprovalRef.current(false);
+        pendingCloudApprovalRef.current = null;
       }
+      runIdRef.current += 1;
+      hybridQueueRef.current = null;
+      clearTimersAndAbort();
+      if (manager && bridgeConnectedRef.current && bridgeTokenRef.current) {
+        void manager.cancel(activeTaskIdRef.current || 'desktop-task', 'Panel unmounted.');
+      }
+      manager?.dispose();
     };
   }, [clearTimersAndAbort]);
 
@@ -508,7 +769,7 @@ export function DesktopHandsPanel({
       opts: { silent?: boolean; persist?: boolean } = {}
     ): Promise<'connected' | 'unauthorized' | 'unreachable'> => {
       const validUrl = validateBridgeUrl(rawUrl);
-      const cleanToken = rawToken.trim();
+      const cleanToken = normalizePairingToken(rawToken);
       if (!validUrl) {
         if (!opts.silent) {
           setBridgeError('Use http://localhost:47821 or http://127.0.0.1:47821.');
@@ -521,18 +782,36 @@ export function DesktopHandsPanel({
         }
         return 'unauthorized';
       }
+      const manager = providerManagerRef.current;
+      if (!manager) return 'unreachable';
       try {
-        const health = await checkBridgeHealth(validUrl, cleanToken);
+        const status = await manager.connect({
+          url: validUrl,
+          token: cleanToken,
+          silent: opts.silent,
+          persist: opts.persist,
+        });
         if (!mountedRef.current) return 'unreachable';
-        if (!health.authorized) {
+        if (status.state === 'unauthorized') {
+          setWsConnected(false);
           setBridgeConnected(false);
           bridgeConnectedRef.current = false;
           if (!opts.silent) {
             setBridgeError(
-              'Bridge reached, but the pairing token did not match. Copy the latest token from your PC and try again.'
+              status.lastError ||
+                'Bridge reached, but the pairing token did not match. Copy the latest token and try again.'
             );
           }
           return 'unauthorized';
+        }
+        if (!status.connected || !status.authorized) {
+          setBridgeConnected(false);
+          bridgeConnectedRef.current = false;
+          setWsConnected(false);
+          if (!opts.silent) {
+            setBridgeError(status.lastError || 'Could not reach the local Desktop Hands bridge.');
+          }
+          return 'unreachable';
         }
         setBridgeUrl(validUrl);
         bridgeUrlRef.current = validUrl;
@@ -540,26 +819,27 @@ export function DesktopHandsPanel({
         bridgeTokenRef.current = cleanToken;
         setBridgeConnected(true);
         bridgeConnectedRef.current = true;
-        setBridgePlatform(health.platform);
-        bridgePlatformRef.current = health.platform;
-        setBridgeHalted(Boolean(health.halted));
-        bridgeHaltedRef.current = Boolean(health.halted);
-        setBridgeSupportsBatch(Boolean(health.supportsBatch));
-        bridgeSupportsBatchRef.current = Boolean(health.supportsBatch);
-        setBridgeSupportsRecording(Boolean(health.supportsRecording));
-        setBridgeVersion(health.version);
-        setBridgeGlobalEsc(Boolean(health.globalEsc));
-        setBridgePersistent(Boolean(health.persistentToken));
+        setBridgePlatform(status.platform);
+        bridgePlatformRef.current = status.platform;
+        setBridgeHalted(Boolean(status.halted));
+        bridgeHaltedRef.current = Boolean(status.halted);
+        setBridgeSupportsBatch(status.capabilities.batch);
+        bridgeSupportsBatchRef.current = status.capabilities.batch;
+        const supportsHybrid = status.capabilities.hybrid;
+        setBridgeSupportsHybrid(supportsHybrid);
+        bridgeSupportsHybridRef.current = supportsHybrid;
+        setBridgeModes(status.capabilities.modes);
+        bridgeModesRef.current = status.capabilities.modes;
+        setBridgeSupportsRecording(status.capabilities.recording);
+        setBridgeVersion(status.version);
+        setBridgeGlobalEsc(status.capabilities.globalEsc);
+        setBridgePersistent(Boolean(status.persistentToken));
+        setWsConnected(status.wsConnected);
         setBridgeSize(
-          health.screenWidth && health.screenHeight
-            ? { w: health.screenWidth, h: health.screenHeight }
+          status.screenWidth && status.screenHeight
+            ? { w: status.screenWidth, h: status.screenHeight }
             : null
         );
-        if (opts.persist) {
-          writeSavedBridgeConfig(validUrl, cleanToken);
-        } else {
-          clearSavedBridgeConfig();
-        }
         if (
           modeRef.current === 'guide' ||
           queuedVoiceGoalRef.current ||
@@ -574,7 +854,7 @@ export function DesktopHandsPanel({
         setBridgeError(null);
         setErrorMessage(null);
         setStatusMessage(
-          `Connected to ${formatPlatformLabel(health.platform)} (${health.screenWidth ?? '?'}×${health.screenHeight ?? '?'}).`
+          `Connected to ${formatPlatformLabel(status.platform)} (${status.screenWidth ?? '?'}×${status.screenHeight ?? '?'}).`
         );
         if (!queuedVoiceGoalRef.current && !queuedWorkflowRef.current) {
           try {
@@ -582,9 +862,14 @@ export function DesktopHandsPanel({
               speedModeRef.current === 'fast'
                 ? { maxWidth: 1280, quality: 68 }
                 : { maxWidth: 1920, quality: 78 };
-            const preview = await captureBridgeScreen(validUrl, cleanToken, capOpts);
-            if (mountedRef.current) {
-              setFrame(preview);
+            const previewRes = await manager.execute({
+              type: 'capture_screen',
+              options: capOpts,
+            });
+            if (previewRes.ok && previewRes.frame && mountedRef.current) {
+              setFrame(previewRes.frame);
+            } else if (!previewRes.ok && mountedRef.current && !opts.silent) {
+              setErrorMessage(previewRes.error || 'Connected, but initial screenshot failed.');
             }
           } catch (capErr) {
             if (mountedRef.current && !opts.silent) {
@@ -593,6 +878,179 @@ export function DesktopHandsPanel({
               );
             }
           }
+        }
+        // Start reconnect-safe cloud task receiver when authenticated with Firebase.
+        // Uses existing DesktopExecutionProviderManager; never auto-approves mutations.
+        // On native Tauri Windows hosts, routes ALL credentialed calls through the Rust
+        // DPAPI + WinHTTP broker so the device credential NEVER enters JavaScript.
+        if (auth.currentUser && !cloudReceiverRef.current && mountedRef.current) {
+          void (async () => {
+            try {
+              const deviceId = cloudDeviceIdRef.current;
+              const isWindows = (status.platform || '').toLowerCase().includes('win');
+              const caps: DeviceCapability[] = [
+                'ui.control',
+                'desktop.input',
+                'desktop.screen_preview',
+                'task.approval_local',
+              ];
+              const nativeAdapter = createTauriNativeAdapter();
+              let transport: CloudTaskTransport | undefined;
+              let credential = '';
+
+              if (nativeAdapter.isAvailable()) {
+                // Fail closed if native DPAPI secure storage is unavailable (never fall back to JS memory).
+                const vaultStatus = await nativeAdapter.getVaultStatus?.(deviceId);
+                if (!vaultStatus?.available) {
+                  if (mountedRef.current && !opts.silent) {
+                    setBridgeError(
+                      vaultStatus?.error ||
+                        'Native Windows DPAPI secure credential storage is unavailable. Cloud receiver stopped (fail-closed).'
+                    );
+                  }
+                  return;
+                }
+                const nativeTransport = createNativeControlPlaneTransport({
+                  adapter: nativeAdapter,
+                  apiBaseUrl: window.location.origin,
+                  deviceId,
+                  getFirebaseIdToken: async () => (await auth.currentUser?.getIdToken()) || '',
+                });
+                try {
+                  const reg = await nativeTransport.registerOrPair({
+                    deviceId,
+                    deviceType: isWindows ? 'windows' : 'web',
+                    displayName: `${formatPlatformLabel(status.platform)} Hands Bridge`.slice(0, 80),
+                    appVersion: status.version || '1.7.2',
+                    capabilities: caps,
+                  });
+                  if (!reg.storedInVault && !vaultStatus.hasCredential) {
+                    throw new ControlPlaneApiError(
+                      'Native vault did not confirm credential storage.',
+                      500,
+                      'NATIVE_VAULT_UNAVAILABLE'
+                    );
+                  }
+                } catch (regErr) {
+                  if (
+                    regErr instanceof ControlPlaneApiError &&
+                    (regErr.errorCode === 'DEVICE_CREDENTIAL_REQUIRED' ||
+                      regErr.errorCode === 'CREDENTIAL_MIGRATION_REQUIRED' ||
+                      regErr.errorCode === 'DEVICE_CREDENTIAL_INVALID')
+                  ) {
+                    const rotated = await nativeTransport.rotateAndStore(
+                      'Native DPAPI secure re-pair'
+                    );
+                    if (!rotated.storedInVault) {
+                      throw new ControlPlaneApiError(
+                        'Rotated credential was not stored in native DPAPI vault.',
+                        500,
+                        'NATIVE_VAULT_UNAVAILABLE'
+                      );
+                    }
+                  } else {
+                    throw regErr;
+                  }
+                }
+                cloudDeviceCredRef.current = null;
+                transport = nativeTransport;
+              } else {
+                // Web runtime: keep existing Stage 7.1 memory-only behavior (never localStorage/Firestore).
+                let webCred = cloudDeviceCredRef.current;
+                if (!webCred) {
+                  try {
+                    const reg = await registerControlPlaneDevice({
+                      deviceId,
+                      deviceType: isWindows ? 'windows' : 'web',
+                      displayName: `${formatPlatformLabel(status.platform)} Hands Bridge`.slice(0, 80),
+                      appVersion: status.version || '1.7.2',
+                      capabilities: caps,
+                    });
+                    webCred = reg.deviceCredential ?? null;
+                  } catch (regErr) {
+                    if (
+                      regErr instanceof ControlPlaneApiError &&
+                      (regErr.errorCode === 'DEVICE_CREDENTIAL_REQUIRED' ||
+                        regErr.errorCode === 'CREDENTIAL_MIGRATION_REQUIRED' ||
+                        regErr.errorCode === 'DEVICE_CREDENTIAL_INVALID')
+                    ) {
+                      const rotated = await rotateControlPlaneDeviceCredential(
+                        deviceId,
+                        'Desktop bridge session re-pair'
+                      );
+                      webCred = rotated.deviceCredential;
+                    } else {
+                      throw regErr;
+                    }
+                  }
+                  cloudDeviceCredRef.current = webCred;
+                }
+                if (!webCred) return;
+                credential = webCred;
+              }
+
+              if (!mountedRef.current || !bridgeConnectedRef.current) return;
+              const receiver = new CloudTaskReceiver({
+                deviceId,
+                deviceCredential: credential,
+                transport,
+                pollIntervalMs: 5_000,
+                maxBackoffMs: 30_000,
+                requestLocalApproval: (task) =>
+                  new Promise<boolean>((resolve) => {
+                    if (!mountedRef.current) {
+                      resolve(false);
+                      return;
+                    }
+                    pendingCloudApprovalRef.current = resolve;
+                    setPendingCloudApproval(task);
+                  }),
+                runLocalTask: async (task, signal) => {
+                  const pm = providerManagerRef.current;
+                  if (!pm || !bridgeConnectedRef.current) {
+                    return { ok: false, summary: 'Local bridge disconnected.', error: 'Bridge unavailable.' };
+                  }
+                  if (signal.aborted) {
+                    return { ok: false, summary: 'Cancelled before execution.', error: 'Aborted.' };
+                  }
+                  if (task.taskType === 'task.status_ping' || task.taskType === 'windows.health_check') {
+                    return {
+                      ok: true,
+                      summary: `Connected (${status.platform || 'desktop'}, v${status.version || '?'}).`,
+                    };
+                  }
+                  if (task.taskType === 'desktop.capture_preview') {
+                    const cap = await pm.execute({ type: 'capture_screen', taskId: task.taskId });
+                    return {
+                      ok: cap.ok,
+                      summary: cap.ok ? 'Captured desktop preview.' : cap.error || 'Preview failed.',
+                      error: cap.error,
+                    };
+                  }
+                  if (task.taskType === 'desktop.action_batch') {
+                    const actions = Array.isArray(task.payload?.actions)
+                      ? (task.payload.actions as DesktopHandsAction[])
+                      : [];
+                    const execRes = await pm.execute({ type: 'actions_batch', actions, taskId: task.taskId });
+                    return {
+                      ok: execRes.ok,
+                      summary: execRes.ok ? `Executed ${actions.length} approved action(s).` : execRes.error || 'Batch failed.',
+                      error: execRes.error,
+                    };
+                  }
+                  return {
+                    ok: false,
+                    summary: `Task type ${task.taskType} requires a dedicated local handler.`,
+                    error: 'Unsupported on current panel receiver.',
+                  };
+                },
+              });
+              cloudReceiverRef.current = receiver;
+              receiver.start();
+            } catch {
+              // Receiver stays stopped if control-plane pairing is unavailable offline.
+            }
+          })();
         }
         return 'connected';
       } catch (err) {
@@ -610,10 +1068,10 @@ export function DesktopHandsPanel({
     []
   );
 
-  // Auto-reconnect on mount when the user opted into "Remember this PC"
+  // Purge any legacy plaintext token on mount; pairing token stays strictly in memory.
   useEffect(() => {
     const saved = readSavedBridgeConfig();
-    if (!saved) {
+    if (!saved || !saved.token) {
       autoConnectingRef.current = false;
       setAutoConnecting(false);
       return;
@@ -714,7 +1172,8 @@ export function DesktopHandsPanel({
       setBridgeError('Use http://localhost:47821 or http://127.0.0.1:47821.');
       return;
     }
-    if (!bridgeToken.trim()) {
+    const normalizedInputToken = normalizePairingToken(bridgeToken);
+    if (!normalizedInputToken) {
       setBridgeError('Paste the pairing token copied by the installer or shown in the terminal.');
       return;
     }
@@ -723,7 +1182,7 @@ export function DesktopHandsPanel({
       if (!rememberDevice) {
         clearSavedBridgeConfig();
       }
-      const outcome = await connectToBridge(validUrl, bridgeToken, {
+      const outcome = await connectToBridge(validUrl, normalizedInputToken, {
         silent: false,
         persist: rememberDevice,
       });
@@ -757,6 +1216,20 @@ export function DesktopHandsPanel({
     bridgeHaltedRef.current = false;
     setBridgeSupportsBatch(false);
     bridgeSupportsBatchRef.current = false;
+    setBridgeSupportsHybrid(false);
+    bridgeSupportsHybridRef.current = false;
+    setBridgeModes(null);
+    bridgeModesRef.current = null;
+    cloudReceiverRef.current?.stop();
+    cloudReceiverRef.current = null;
+    if (pendingCloudApprovalRef.current) {
+      pendingCloudApprovalRef.current(false);
+      pendingCloudApprovalRef.current = null;
+    }
+    setPendingCloudApproval(null);
+    void providerManagerRef.current?.disconnect();
+    hybridQueueRef.current = null;
+    setWsConnected(false);
     setBridgeSupportsRecording(false);
     setBridgeVersion(undefined);
     setBridgeGlobalEsc(false);
@@ -769,10 +1242,12 @@ export function DesktopHandsPanel({
 
   const handleRotateToken = async () => {
     if (!bridgeConnectedRef.current || !bridgeTokenRef.current.trim() || rotatingToken) return;
+    const manager = providerManagerRef.current;
+    if (!manager) return;
     setBridgeError(null);
     setRotatingToken(true);
     try {
-      const rotated = await rotateBridgeToken(bridgeUrlRef.current, bridgeTokenRef.current);
+      const rotated = await manager.rotateToken();
       if (!mountedRef.current) return;
       setBridgeToken(rotated.token);
       bridgeTokenRef.current = rotated.token;
@@ -785,9 +1260,7 @@ export function DesktopHandsPanel({
       setStatusMessage('Pairing token rotated.');
       onNotify(
         'Pairing token rotated',
-        rememberDevice
-          ? 'Updated automatically on this PC and in this browser.'
-          : 'Active for this session until you refresh.',
+        'Updated in browser memory for this session. Re-enter if you refresh the page.',
         'secondary'
       );
     } catch (err) {
@@ -811,10 +1284,18 @@ export function DesktopHandsPanel({
           : { maxWidth: 1920, quality: 78, active: isActiveRun };
 
       if (modeRef.current === 'hands') {
-        if (!bridgeConnectedRef.current || !bridgeTokenRef.current) {
+        if (!bridgeConnectedRef.current || !bridgeTokenRef.current || !providerManagerRef.current) {
           throw new Error('Connect the local Desktop Hands bridge first, or switch to Screen Guide mode.');
         }
-        return captureBridgeScreen(bridgeUrlRef.current, bridgeTokenRef.current, capOpts);
+        const capRes = await providerManagerRef.current.execute({
+          type: 'capture_screen',
+          options: capOpts,
+          taskId: activeTaskIdRef.current,
+        });
+        if (!capRes.ok || !capRes.frame) {
+          throw new Error(capRes.error || 'Screen capture failed.');
+        }
+        return capRes.frame;
       }
 
     const stream = displayStreamRef.current;
@@ -914,8 +1395,12 @@ export function DesktopHandsPanel({
       );
 
       try {
+        const manager = providerManagerRef.current;
+        if (!manager) {
+          throw new Error('Desktop execution provider is not initialized.');
+        }
         if (bridgeHaltedRef.current) {
-          await resumeBridge(bridgeUrlRef.current, bridgeTokenRef.current);
+          await manager.resume(activeTaskIdRef.current || 'desktop-task');
           bridgeHaltedRef.current = false;
           setBridgeHalted(false);
         }
@@ -926,20 +1411,20 @@ export function DesktopHandsPanel({
         let topError: string | undefined;
 
         if (batchSteps.length > 1 && bridgeSupportsBatchRef.current) {
-          const batchRes = await executeBridgeActionsBatch(
-            bridgeUrlRef.current,
-            bridgeTokenRef.current,
-            batchSteps.map((s) => s.action)
-          );
+          const execRes = await manager.execute({
+            type: 'actions_batch',
+            actions: batchSteps.map((s) => s.action),
+            taskId: activeTaskIdRef.current,
+          });
           if (runId !== runIdRef.current) return;
-          if (batchRes.unsupported) {
+          if (execRes.unsupported) {
             bridgeSupportsBatchRef.current = false;
             setBridgeSupportsBatch(false);
           } else {
-            results = batchRes.results;
-            halted = Boolean(batchRes.halted);
-            failsafe = Boolean(batchRes.failsafe);
-            topError = batchRes.error;
+            results = execRes.batchResult?.results ?? [];
+            halted = Boolean(execRes.halted);
+            failsafe = Boolean(execRes.failsafe);
+            topError = execRes.error;
           }
         }
 
@@ -950,11 +1435,18 @@ export function DesktopHandsPanel({
             const current = batchSteps[i];
             setPendingStepId(current.id);
             setStatusMessage(`${formatActionLabel(current.action)}...`);
-            const res = await executeBridgeAction(
-              bridgeUrlRef.current,
-              bridgeTokenRef.current,
-              current.action
-            );
+            const execRes = await manager.execute({
+              type: 'action',
+              action: current.action,
+              taskId: activeTaskIdRef.current,
+            });
+            const res: BridgeActionResult = execRes.actionResult ?? {
+              ok: execRes.ok,
+              summary: execRes.summary,
+              error: execRes.error,
+              halted: execRes.halted,
+              failsafe: execRes.failsafe,
+            };
             if (runId !== runIdRef.current) return;
             results.push(res);
             if (!res.ok) {
@@ -1335,14 +1827,26 @@ export function DesktopHandsPanel({
   planNextStepRef.current = planNextStep;
 
   const startTask = useCallback(
-    async (taskGoal: string, opts?: { forceApproval?: boolean }) => {
+    async (
+      taskGoal: string,
+      opts?: {
+        forceApproval?: boolean;
+        variables?: Record<string, string>;
+        skillId?: string;
+        skipSkillMatch?: boolean;
+      }
+    ) => {
       const clean = taskGoal.trim();
       if (!clean) {
         setErrorMessage('Type what you want the assistant to do on your computer.');
         return;
       }
-      if (!aiConfigured) {
-        setErrorMessage('No AI API key is configured. Open System Setup to add a vision-capable key.');
+      const canTryZeroAiRouter =
+        modeRef.current === 'hands' &&
+        ((bridgeConnectedRef.current && bridgeSupportsHybridRef.current) ||
+          Boolean(browserCdpStatusRef.current?.connected));
+      if (!aiConfigured && !canTryZeroAiRouter) {
+        setErrorMessage('No AI API key is configured. Open API Keys & Providers to add a key, or connect Desktop Hands for fast local commands.');
         return;
       }
 
@@ -1372,7 +1876,7 @@ export function DesktopHandsPanel({
 
       if (modeRef.current === 'hands' && bridgeConnectedRef.current && bridgeHaltedRef.current) {
         try {
-          await resumeBridge(bridgeUrlRef.current, bridgeTokenRef.current);
+          await providerManagerRef.current?.resume(activeTaskIdRef.current || 'desktop-task');
           bridgeHaltedRef.current = false;
           setBridgeHalted(false);
         } catch {
@@ -1383,15 +1887,615 @@ export function DesktopHandsPanel({
       setErrorMessage(null);
       setStepsSynced([]);
       setPendingStepId(null);
+      setSaveSkillCandidate(null);
+      setAmbiguousSkills([]);
+      setSkillParamPrompt(null);
+      setActiveSkillName(null);
+      setLastPlanBadge(null);
       lastFrameHashRef.current = '';
+      hybridQueueRef.current = null;
+
+      // Mode 1 & Mode 2 Hybrid Fast Path (when v2.0+ bridge or Browser CDP is connected)
+      if (
+        modeRef.current === 'hands' &&
+        ((bridgeConnectedRef.current && bridgeSupportsHybridRef.current) ||
+          Boolean(browserCdpStatusRef.current?.connected)) &&
+        !opts?.forceApproval
+      ) {
+        setPhaseSynced('planning');
+        setEngineMode('planning');
+        setStatusMessage('Routing intent & planning minimal execution steps...');
+        const controller = new AbortController();
+        abortRef.current = controller;
+        try {
+          const plan = await requestHybridPlan({
+            goal: clean,
+            platform: bridgePlatformRef.current || 'win32',
+            bridgeCapabilities: bridgeModesRef.current ?? {
+              system: true,
+              browser: false,
+              uia: false,
+              vision: true,
+            },
+            maxSteps: maxStepsRef.current,
+            variables: opts?.variables,
+            skillId: opts?.skillId,
+            skipSkillMatch: opts?.skipSkillMatch,
+            voicePrefs: {
+              assistantName,
+              language: voiceConfigRef.current.language,
+            },
+            signal: controller.signal,
+          });
+          if (nextRunId !== runIdRef.current) return;
+
+          if (plan.telemetry) {
+            setRunTelemetry({
+              ...plan.telemetry,
+              aiCalls: plan.aiCalls ?? 0,
+              recoveryAttempts: 0,
+            });
+          } else {
+            setRunTelemetry({
+              intentMs: 0,
+              skillLookupMs: 0,
+              aiPlanMs: 0,
+              compileMs: 0,
+              aiCalls: plan.aiCalls ?? 0,
+              recoveryAttempts: 0,
+            });
+          }
+
+          if (plan.needsClarification && plan.ambiguousSkills && plan.ambiguousSkills.length >= 2) {
+            setAmbiguousSkills(plan.ambiguousSkills);
+            setPhaseSynced('idle');
+            setEngineMode('idle');
+            setLastPlanBadge('Clarification needed (0 AI calls)');
+            setStatusMessage(plan.summary || 'Multiple saved skills match. Choose one below.');
+            return;
+          }
+
+          const directSteps = plan.steps.filter((s) => isExecutableLocalVisionStep(s));
+          const hasVisionTail = plan.steps.some((s) => !isExecutableLocalVisionStep(s));
+          const savedNote =
+            typeof plan.originalStepCount === 'number' &&
+            typeof plan.compressedStepCount === 'number' &&
+            plan.originalStepCount > plan.compressedStepCount
+              ? ` · ${plan.originalStepCount}→${plan.compressedStepCount} steps`
+              : '';
+          if (plan.planSource === 'skill') {
+            setActiveSkillName(plan.matchedSkillName || 'Saved skill');
+            setLastPlanBadge(`Skill: ${plan.matchedSkillName || 'Saved'} (0 AI calls${savedNote})`);
+          } else if (plan.planSource === 'fast_path') {
+            setActiveSkillName(null);
+            setLastPlanBadge(`Fast-Path (0 AI calls${savedNote})`);
+          } else if (plan.planSource === 'compiled_ai') {
+            setActiveSkillName(null);
+            setLastPlanBadge(
+              plan.fallbackUsed
+                ? `Compiled once (1 AI call · fallback ${plan.model || 'lite'}${savedNote})`
+                : `Compiled once (1 AI call${savedNote})`
+            );
+          }
+
+          const allBrowserCdpSteps =
+            Boolean(browserCdpStatusRef.current?.connected) &&
+            directSteps.length > 0 &&
+            !hasVisionTail &&
+            directSteps.every(
+              (s) =>
+                s.mode === 'browser' ||
+                s.action.startsWith('browser_') ||
+                s.action === 'open_url_or_search'
+            );
+
+          if (allBrowserCdpSteps) {
+            setPhaseSynced('executing');
+            setEngineMode('executing');
+            setBrowserTaskState({ label: `Running ${directSteps.length} Browser CDP step(s)...`, progressPct: 20 });
+            setStatusMessage(`Executing ${directSteps.length} step(s) via Browser CDP...`);
+            const cdpRes = await executeBrowserBatch({
+              steps: directSteps as unknown as Array<Record<string, unknown>>,
+              taskName: plan.matchedSkillName || clean.slice(0, 60),
+            });
+            if (cdpRes.status) setBrowserCdpStatus(cdpRes.status);
+            if (cdpRes.ok) {
+              setBrowserTaskState({
+                taskId: cdpRes.taskId,
+                label: `Completed ${cdpRes.stepsCompleted}/${cdpRes.stepsTotal} CDP step(s) (0 AI calls)`,
+                progressPct: 100,
+              });
+              setPhaseSynced('done');
+              setEngineMode('completed');
+              setStatusMessage(`Completed ${cdpRes.stepsCompleted} step(s) via Browser CDP.`);
+              onNotify('Browser task completed', clean, 'secondary');
+            } else if (cdpRes.paused && cdpRes.requiresConfirmation) {
+              setBrowserTaskState({
+                taskId: cdpRes.taskId,
+                label: `Paused for approval: ${cdpRes.safetyReason || 'Confirm sensitive step'}`,
+                progressPct: Math.round((cdpRes.stepsCompleted / Math.max(1, cdpRes.stepsTotal)) * 100),
+              });
+              setPhaseSynced('awaiting');
+              setStatusMessage(
+                `${plan.matchedSkillName ? `Skill "${plan.matchedSkillName}" — ` : ''}Paused for safety: ${cdpRes.safetyReason || 'Confirm sensitive browser action.'}`
+              );
+            } else {
+              setBrowserTaskState({
+                taskId: cdpRes.taskId,
+                label: `Failed at step ${(cdpRes.failedStepIndex ?? 0) + 1}: ${cdpRes.failedAction || ''}`,
+                progressPct: Math.round((cdpRes.stepsCompleted / Math.max(1, cdpRes.stepsTotal)) * 100),
+              });
+              setPhaseSynced('idle');
+              setEngineMode('failed');
+              setErrorMessage(cdpRes.error || 'Browser CDP workflow failed.');
+            }
+            return;
+          }
+
+          if (directSteps.length > 0) {
+            const wsRunId = `hybrid-${nextRunId}-${Date.now().toString(36)}`;
+            const makeTime = () =>
+              new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            const initialRows: DesktopHandsStep[] = directSteps.map((hs, idx) => ({
+              id: hs.id,
+              index: idx + 1,
+              action: hybridStepToAction(hs),
+              status: 'pending',
+              timestamp: makeTime(),
+              mode: hs.mode,
+              hybridStep: hs,
+            }));
+            setStepsSynced(initialRows);
+
+            const executeQueue = async (stepsToRun: HybridPlanStep[]) => {
+              if (nextRunId !== runIdRef.current) return;
+              if (stepsToRun.length === 0) {
+                if (hasVisionTail) {
+                  setStatusMessage('Switching to Mode 3 Visual Fallback for remaining UI...');
+                  await planNextStep(nextRunId, clean, { allowReuseUpload: false });
+                } else {
+                  setPhaseSynced('done');
+                  setEngineMode('completed');
+                  setStatusMessage(plan.summary || 'Completed hybrid task.');
+                  if (plan.matchedSkillId) {
+                    void recordSkillRun(plan.matchedSkillId, {
+                      goal: clean,
+                      planSource: plan.planSource || 'skill',
+                      status: 'completed',
+                      aiCalls: plan.aiCalls ?? 0,
+                      intentMs: plan.telemetry?.intentMs ?? 0,
+                      skillLookupMs: plan.telemetry?.skillLookupMs ?? 0,
+                      aiPlanMs: plan.telemetry?.aiPlanMs ?? 0,
+                      compileMs: plan.telemetry?.compileMs ?? 0,
+                      stepsCompleted: directSteps.length,
+                      stepsTotal: directSteps.length,
+                      variables: plan.extractedVariables,
+                    });
+                  }
+                  if (plan.planSource === 'compiled_ai' && directSteps.length > 0) {
+                    setSaveSkillCandidate({
+                      goal: clean,
+                      name: clean.slice(0, 60),
+                      description: `AI-compiled skill for: ${clean}`,
+                      triggersText: clean,
+                      aliasesText: '',
+                      variablesText: '',
+                      strategy: plan.strategy,
+                      steps: directSteps,
+                      configOpen: false,
+                      saved: false,
+                      saving: false,
+                      overwritePrompt: null,
+                    });
+                  }
+                  onNotify('Task completed', clean, 'secondary');
+                }
+                return;
+              }
+
+              // Pause immediately if user selected "Approve each" or next step is sensitive & unapproved
+              const first = stepsToRun[0];
+              if (
+                !first.approved &&
+                !first.approvalToken &&
+                (runPolicyRef.current === 'approve' || first.requiresConfirmation)
+              ) {
+                hybridQueueRef.current = {
+                  runId: nextRunId,
+                  wsRunId,
+                  goal: clean,
+                  remaining: stepsToRun,
+                };
+                setPendingStepId(first.id);
+                setPhaseSynced('awaiting');
+                const skillPrefix =
+                  plan.planSource === 'skill' && plan.matchedSkillName
+                    ? `Skill "${plan.matchedSkillName}" — `
+                    : '';
+                setStatusMessage(
+                  first.requiresConfirmation
+                    ? `${skillPrefix}Paused for safety: ${first.safetyReason || 'Confirm this step.'}`
+                    : `${skillPrefix}Approve step: ${first.targetLabel}`
+                );
+                return;
+              }
+
+              // Collect contiguous auto-approved steps before any sensitive unapproved step
+              const chunk: HybridPlanStep[] = [];
+              let rest: HybridPlanStep[] = [];
+              for (let i = 0; i < stepsToRun.length; i++) {
+                const candidate = stepsToRun[i];
+                if (
+                  i > 0 &&
+                  !candidate.approved &&
+                  !candidate.approvalToken &&
+                  (runPolicyRef.current === 'approve' || candidate.requiresConfirmation)
+                ) {
+                  rest = stepsToRun.slice(i);
+                  break;
+                }
+                chunk.push(candidate);
+              }
+
+              hybridQueueRef.current = {
+                runId: nextRunId,
+                wsRunId,
+                goal: clean,
+                remaining: rest,
+              };
+              setPhaseSynced('executing');
+              setStatusMessage(`Running ${chunk.length} direct step${chunk.length === 1 ? '' : 's'}...`);
+
+              const manager = providerManagerRef.current;
+              const useWs = Boolean(manager && (await manager.ensureRealtimeChannel()));
+
+              if (useWs && manager) {
+                setEngineMode('executing');
+                const unsubHolder: { fn: (() => void) | null } = { fn: null };
+                let fallbackTriggered = false;
+                let pausedTriggered = false;
+                let batchFailedCount = 0;
+                let batchCompletedCount = 0;
+                let batchRecoveryCount = 0;
+                let batchDispatchMs = 0;
+                let batchHalted = false;
+                let lastErrorText = '';
+
+                await new Promise<void>((resolve) => {
+                  const handleEv = (ev: BridgeWsEvent) => {
+                    if (ev.type === 'halted') {
+                      batchHalted = true;
+                      bridgeHaltedRef.current = true;
+                      setBridgeHalted(true);
+                      hybridQueueRef.current = null;
+                      setPhaseSynced('idle');
+                      setEngineMode('stopped');
+                      setStatusMessage(ev.reason || 'Stopped by kill switch.');
+                      resolve();
+                      return;
+                    }
+                    if (ev.runId !== wsRunId) return;
+                    if (ev.type === 'step_started' && ev.stepId) {
+                      if (ev.activeWindow) setActiveWindowTitle(ev.activeWindow);
+                      setEngineMode('executing');
+                      setStepsSynced((prev) =>
+                        prev.map((row) => (row.id === ev.stepId ? { ...row, status: 'running' } : row))
+                      );
+                      setStatusMessage(`Running ${formatModeLabel(ev.mode)}: ${ev.label || ev.action}`);
+                    } else if (ev.type === 'step_progress' && ev.stepId) {
+                      setEngineMode('recovering');
+                      setStatusMessage(ev.message || 'Recovering locally...');
+                    } else if (ev.type === 'step_result' && ev.stepId) {
+                      if (typeof ev.recoveryAttempts === 'number') {
+                        batchRecoveryCount += ev.recoveryAttempts;
+                      }
+                      if (ev.ok && ev.verified) {
+                        setEngineMode('verifying');
+                      }
+                      const verNote =
+                        ev.verification && typeof ev.verification.title === 'string' && ev.verification.title
+                          ? `Verified: "${ev.verification.title}"`
+                          : ev.verified && ev.verificationMethod && ev.verificationMethod !== 'result_ok'
+                            ? `Verified (${ev.verificationMethod})`
+                            : '';
+                      const note = ev.ok
+                        ? [ev.summary, verNote].filter(Boolean).join(' · ') || 'Completed'
+                        : ev.error || 'Step failed';
+                      if (!ev.ok && ev.error) lastErrorText = ev.error;
+                      setStepsSynced((prev) =>
+                        prev.map((row) =>
+                          row.id === ev.stepId
+                            ? {
+                                ...row,
+                                status: ev.ok ? 'done' : 'error',
+                                resultNote: note,
+                                elapsedMs: ev.elapsedMs,
+                                verification: ev.verification,
+                                mode: ev.mode ?? row.mode,
+                              }
+                            : row
+                        )
+                      );
+                      if (!ev.ok && ev.fallbackRecommended) {
+                        fallbackTriggered = true;
+                      }
+                    } else if (ev.type === 'batch_paused' && ev.stepId) {
+                      pausedTriggered = true;
+                      const pausedIdx = chunk.findIndex((c) => c.id === ev.stepId);
+                      const annotateApproval = (s: HybridPlanStep): HybridPlanStep =>
+                        s.id === ev.stepId
+                          ? {
+                              ...s,
+                              approvalToken: ev.approvalToken,
+                              approvalExpiresAt: ev.approvalExpiresAt,
+                              sensitiveWindow: ev.sensitiveWindow,
+                              safetyReason: ev.safetyReason || s.safetyReason,
+                            }
+                          : s;
+                      const pausedTail =
+                        pausedIdx >= 0
+                          ? [...chunk.slice(pausedIdx).map(annotateApproval), ...rest]
+                          : [...rest];
+                      hybridQueueRef.current = {
+                        runId: nextRunId,
+                        wsRunId,
+                        goal: clean,
+                        remaining: pausedTail,
+                      };
+                      setPendingStepId(ev.stepId);
+                      setPhaseSynced('awaiting');
+                      setStatusMessage(
+                        `Paused for safety: ${ev.safetyReason || ev.reason || 'Confirm this step.'}`
+                      );
+                      resolve();
+                    } else if (ev.type === 'batch_done') {
+                      batchCompletedCount = typeof ev.completed === 'number' ? ev.completed : batchCompletedCount;
+                      batchFailedCount = typeof ev.failed === 'number' ? ev.failed : 0;
+                      batchRecoveryCount = typeof ev.recoveryAttempts === 'number' ? ev.recoveryAttempts : batchRecoveryCount;
+                      batchDispatchMs = typeof ev.totalMs === 'number' ? ev.totalMs : 0;
+                      batchHalted = Boolean(ev.halted);
+                      resolve();
+                    }
+                  };
+                  unsubHolder.fn = manager.onRealtimeEvent(handleEv);
+                  const sent = manager.sendRealtime({
+                    type: 'run_batch',
+                    runId: wsRunId,
+                    steps: chunk,
+                    defaultTimeoutMs: 8000,
+                  });
+                  if (!sent) {
+                    resolve();
+                  }
+                });
+                unsubHolder.fn?.();
+
+                setRunTelemetry((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        dispatchMs: batchDispatchMs,
+                        totalMs: (prev.totalPlanMs ?? 0) + batchDispatchMs,
+                        recoveryAttempts: batchRecoveryCount,
+                      }
+                    : null
+                );
+
+                if (plan.matchedSkillId) {
+                  void recordSkillRun(plan.matchedSkillId, {
+                    goal: clean,
+                    planSource: plan.planSource || 'skill',
+                    status: batchHalted
+                      ? 'stopped'
+                      : pausedTriggered
+                        ? 'paused'
+                        : batchFailedCount > 0
+                          ? 'failed'
+                          : 'completed',
+                    aiCalls: plan.aiCalls ?? 0,
+                    intentMs: plan.telemetry?.intentMs ?? 0,
+                    skillLookupMs: plan.telemetry?.skillLookupMs ?? 0,
+                    aiPlanMs: plan.telemetry?.aiPlanMs ?? 0,
+                    compileMs: plan.telemetry?.compileMs ?? 0,
+                    dispatchMs: batchDispatchMs,
+                    totalMs: (plan.telemetry?.totalPlanMs ?? 0) + batchDispatchMs,
+                    recoveryAttempts: batchRecoveryCount,
+                    stepsCompleted: batchCompletedCount,
+                    stepsTotal: directSteps.length,
+                    variables: plan.extractedVariables,
+                    errorMessage: lastErrorText || undefined,
+                  });
+                }
+
+                if (nextRunId !== runIdRef.current || pausedTriggered) return;
+                if (fallbackTriggered) {
+                  hybridQueueRef.current = null;
+                  setEngineMode('recovering');
+                  setStatusMessage('Direct selector failed — switching to Mode 3 Visual Fallback...');
+                  await planNextStep(nextRunId, clean, { allowReuseUpload: false });
+                  return;
+                }
+                if (rest.length > 0) {
+                  await executeQueue(rest);
+                  return;
+                }
+                if (hasVisionTail) {
+                  setStatusMessage('Direct steps complete — continuing with Mode 3 Visual Fallback...');
+                  await planNextStep(nextRunId, clean, { allowReuseUpload: false });
+                  return;
+                }
+                if (batchFailedCount > 0) {
+                  setPhaseSynced('idle');
+                  setEngineMode('failed');
+                  setErrorMessage(lastErrorText || 'A step failed during execution.');
+                  return;
+                }
+                setPhaseSynced('done');
+                setEngineMode('completed');
+                setStatusMessage(plan.summary || 'Completed hybrid task.');
+                if (plan.planSource === 'compiled_ai' && directSteps.length > 0) {
+                  setSaveSkillCandidate({
+                    goal: clean,
+                    name: clean.slice(0, 60),
+                    description: `AI-compiled skill for: ${clean}`,
+                    triggersText: clean,
+                    aliasesText: '',
+                    variablesText: '',
+                    strategy: plan.strategy,
+                    steps: directSteps,
+                    configOpen: false,
+                    saved: false,
+                    saving: false,
+                    overwritePrompt: null,
+                  });
+                }
+                onNotify('Task completed', clean, 'secondary');
+                return;
+              }
+
+              // HTTP fallback when WebSocket is unavailable
+              for (const hs of chunk) {
+                if (nextRunId !== runIdRef.current) return;
+                setStepsSynced((prev) =>
+                  prev.map((row) => (row.id === hs.id ? { ...row, status: 'running' } : row))
+                );
+                const execRes = await manager!.execute({
+                  type: 'hybrid_step',
+                  step: hs,
+                  taskId: activeTaskIdRef.current,
+                  runId: wsRunId,
+                });
+                const ev: BridgeWsEvent = execRes.hybridEvent ?? {
+                  type: execRes.ok ? 'step_result' : 'error',
+                  ok: execRes.ok,
+                  error: execRes.error,
+                };
+                if (ev.type === 'batch_paused') {
+                  const idx = chunk.findIndex((c) => c.id === hs.id);
+                  const annotated = chunk.slice(idx).map((s) =>
+                    s.id === hs.id
+                      ? {
+                          ...s,
+                          approvalToken: ev.approvalToken,
+                          approvalExpiresAt: ev.approvalExpiresAt,
+                          sensitiveWindow: ev.sensitiveWindow,
+                          safetyReason: ev.safetyReason || s.safetyReason,
+                        }
+                      : s
+                  );
+                  hybridQueueRef.current = {
+                    runId: nextRunId,
+                    wsRunId,
+                    goal: clean,
+                    remaining: [...annotated, ...rest],
+                  };
+                  setPendingStepId(hs.id);
+                  setPhaseSynced('awaiting');
+                  setStatusMessage(`Paused for safety: ${ev.safetyReason || 'Confirm this step.'}`);
+                  return;
+                }
+                setStepsSynced((prev) =>
+                  prev.map((row) =>
+                    row.id === hs.id
+                      ? {
+                          ...row,
+                          status: ev.ok ? 'done' : 'error',
+                          resultNote: ev.ok ? ev.summary || 'Completed' : ev.error || 'Failed',
+                          elapsedMs: ev.elapsedMs,
+                          verification: ev.verification,
+                        }
+                      : row
+                  )
+                );
+                if (!ev.ok) {
+                  if (ev.halted) {
+                    bridgeHaltedRef.current = true;
+                    setBridgeHalted(true);
+                    setPhaseSynced('idle');
+                    return;
+                  }
+                  if (ev.fallbackRecommended) {
+                    hybridQueueRef.current = null;
+                    setStatusMessage('Direct step failed — switching to Mode 3 Visual Fallback...');
+                    await planNextStep(nextRunId, clean, { allowReuseUpload: false });
+                    return;
+                  }
+                  setPhaseSynced('idle');
+                  setErrorMessage(ev.error || 'Hybrid step failed.');
+                  return;
+                }
+              }
+              await executeQueue(rest);
+            };
+
+            // Attach runner helper on queue ref for Approve/Skip handlers
+            executeQueueRef.current = executeQueue;
+            await executeQueue(directSteps);
+            return;
+          }
+        } catch (hybridErr) {
+          if (nextRunId !== runIdRef.current) return;
+          if (hybridErr instanceof SkillParameterError) {
+            const initialVals: Record<string, string> = {};
+            for (const name of hybridErr.missingParameters) {
+              initialVals[name] = opts?.variables?.[name] ?? '';
+            }
+            for (const inv of hybridErr.invalidParameters) {
+              initialVals[inv.name] = opts?.variables?.[inv.name] ?? '';
+            }
+            setSkillParamPrompt({
+              goal: clean,
+              skillId: hybridErr.matchedSkillId,
+              skillName: hybridErr.matchedSkillName || 'Saved skill',
+              code: hybridErr.code,
+              error: hybridErr.message,
+              missingParameters: hybridErr.missingParameters,
+              invalidParameters: hybridErr.invalidParameters,
+              values: initialVals,
+            });
+            setActiveSkillName(hybridErr.matchedSkillName || null);
+            setLastPlanBadge(
+              hybridErr.code === 'PROVIDER_INCOMPATIBLE'
+                ? 'Provider incompatible (0 AI calls)'
+                : 'Parameters needed (0 AI calls)'
+            );
+            setStatusMessage(hybridErr.message);
+            setEngineMode('idle');
+            setPhaseSynced('idle');
+            return;
+          }
+          if (!aiConfigured) {
+            setPhaseSynced('idle');
+            setErrorMessage(
+              hybridErr instanceof Error
+                ? hybridErr.message
+                : 'No AI API key configured for new tasks. Try "open notepad" or add a key.'
+            );
+            return;
+          }
+          // Silently fall through to Mode 3 screenshot visual loop when AI is configured
+        } finally {
+          if (abortRef.current === controller) {
+            abortRef.current = null;
+          }
+        }
+      }
+
+      if (!aiConfigured) {
+        setPhaseSynced('idle');
+        setErrorMessage('No AI API key is configured. Add one in API Keys & Providers for visual tasks.');
+        return;
+      }
 
       await planNextStep(nextRunId, clean, {
         forceApproval: opts?.forceApproval,
         allowReuseUpload: modeRef.current === 'guide',
       });
     },
-    [aiConfigured, clearTimersAndAbort, planNextStep, setPhaseSynced, setStepsSynced]
+    [aiConfigured, assistantName, clearTimersAndAbort, onNotify, planNextStep, setPhaseSynced, setStepsSynced]
   );
+
+  const executeQueueRef = useRef<((stepsToRun: HybridPlanStep[]) => Promise<void>) | null>(null);
 
   const workflowStepToAction = (step: WorkflowStep): DesktopHandsAction => ({
     action: step.action,
@@ -1450,11 +2554,18 @@ export function DesktopHandsPanel({
           : actionToRun;
 
       try {
-        const res = await executeBridgeAction(
-          bridgeUrlRef.current,
-          bridgeTokenRef.current,
-          payloadAction
-        );
+        const execRes = await providerManagerRef.current!.execute({
+          type: 'action',
+          action: payloadAction,
+          taskId: activeTaskIdRef.current,
+        });
+        const res: BridgeActionResult = execRes.actionResult ?? {
+          ok: execRes.ok,
+          summary: execRes.summary,
+          error: execRes.error,
+          halted: execRes.halted,
+          failsafe: execRes.failsafe,
+        };
         if (runId !== runIdRef.current) return;
         if (!res.ok) {
           const errText = res.error || 'Workflow step failed.';
@@ -1860,7 +2971,7 @@ export function DesktopHandsPanel({
 
       if (bridgeHaltedRef.current) {
         try {
-          await resumeBridge(bridgeUrlRef.current, bridgeTokenRef.current);
+          await providerManagerRef.current?.resume(activeTaskIdRef.current || 'desktop-task');
           bridgeHaltedRef.current = false;
           setBridgeHalted(false);
         } catch {
@@ -1972,6 +3083,24 @@ export function DesktopHandsPanel({
       void executeWorkflowStepAndContinue(runIdRef.current, wf, idx, pendingStep.id, pendingStep.action);
       return;
     }
+    if (pendingStep.hybridStep && hybridQueueRef.current && executeQueueRef.current) {
+      const q = hybridQueueRef.current;
+      const updated: HybridPlanStep[] = q.remaining.map((s) => {
+        if (s.id !== pendingStep.id) return s;
+        const tok = s.approvalToken ?? pendingStep.hybridStep?.approvalToken;
+        return {
+          ...s,
+          // Bridge NEVER trusts `approved: true`; it only accepts a valid bridge-issued `approvalToken`.
+          // Local `approved` is purely a UI pass-through gate for non-sensitive "Approve each" steps.
+          approved: tok ? undefined : true,
+          approvalToken: tok,
+          approvalExpiresAt: s.approvalExpiresAt ?? pendingStep.hybridStep?.approvalExpiresAt,
+        };
+      });
+      setPendingStepId(null);
+      void executeQueueRef.current(updated);
+      return;
+    }
     void executeStepsBatch(runIdRef.current, [pendingStep], activeGoalRef.current || goal.trim(), null);
   };
 
@@ -2033,6 +3162,12 @@ export function DesktopHandsPanel({
         onNotify('Workflow finished', wf.name, 'secondary');
         void onIncrementWorkflowRunRef.current(wf.id);
       }
+      return;
+    }
+    if (pendingStep?.hybridStep && hybridQueueRef.current && executeQueueRef.current) {
+      const q = hybridQueueRef.current;
+      const rest = q.remaining.filter((s) => s.id !== pendingStep.id);
+      void executeQueueRef.current(rest);
       return;
     }
     const runId = runIdRef.current;
@@ -2254,8 +3389,9 @@ export function DesktopHandsPanel({
                 {(setupTab === 'terminal' || needsCustomOriginFlag) && (
                   <div className="flex flex-col gap-2">
                     {[
-                      { key: 'pip', label: 'Install once', cmd: 'pip install pyautogui pillow mss' },
-                      { key: 'run', label: needsCustomOriginFlag ? 'Run (allows this page origin)' : 'Start bridge', cmd: terminalRunCmd },
+                      { key: 'pip', label: 'Install core (required)', cmd: 'pip install pyautogui pillow mss' },
+                      { key: 'pip-opt', label: 'Optional Mode 2 (browser + Windows UI)', cmd: 'pip install playwright pywinauto && python -m playwright install chromium' },
+                      { key: 'run', label: needsCustomOriginFlag ? 'Run (allows this page origin)' : 'Start Hybrid Engine v2.0', cmd: terminalRunCmd },
                     ].map((row) => (
                       <div
                         key={row.key}
@@ -2348,14 +3484,14 @@ export function DesktopHandsPanel({
                     className="w-4 h-4 rounded border-outline-variant accent-primary cursor-pointer"
                   />
                   <span className="font-label text-[12px] font-semibold text-on-surface">
-                    Remember this PC &amp; auto-connect
+                    Remember bridge URL on this browser
                   </span>
                 </label>
 
                 <p className="font-body text-[11px] text-on-surface-variant">
                   {rememberDevice
-                    ? 'Your pairing token is stored locally in this browser and sent only to localhost/127.0.0.1 so Desktop Hands reconnects automatically. Uncheck or click Forget & Disconnect anytime to clear it.'
-                    : 'Your pairing token stays only in browser memory and clears when you refresh. The helper listens only on your own computer, never runs shell commands, and stops instantly on Esc or the top-left corner.'}
+                    ? 'Only your local bridge URL (localhost/127.0.0.1) is remembered here. For security, your pairing token is kept strictly in browser memory and clears when you refresh.'
+                    : 'Your pairing token stays strictly in browser memory and clears when you refresh. The helper listens only on your own computer, never runs shell commands, and stops instantly on Esc or the top-left corner.'}
                 </p>
 
                 {bridgeConnected && rememberDevice && !bridgePersistent && (
@@ -2423,6 +3559,48 @@ export function DesktopHandsPanel({
       onPaste={handlePaste}
       className="xl:col-span-12 rounded-xl bg-surface-container-low border border-outline-variant flex flex-col"
     >
+      {pendingCloudApproval && (
+        <div
+          role="alertdialog"
+          aria-label="Remote task local approval"
+          className="px-6 py-3 bg-primary-container/20 border-b border-primary/40 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="font-title text-[13px] font-semibold text-on-surface">
+              Local approval required: {pendingCloudApproval.taskType}
+            </p>
+            <p className="font-body text-[12px] text-on-surface-variant truncate">
+              {pendingCloudApproval.approvalPrompt || 'A remote request wants to run on this connected device.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const fn = pendingCloudApprovalRef.current;
+                pendingCloudApprovalRef.current = null;
+                setPendingCloudApproval(null);
+                fn?.(false);
+              }}
+              className="px-3 py-1.5 rounded-lg border border-outline-variant text-[12px] font-medium text-on-surface hover:bg-surface-container-high"
+            >
+              Deny
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const fn = pendingCloudApprovalRef.current;
+                pendingCloudApprovalRef.current = null;
+                setPendingCloudApproval(null);
+                fn?.(true);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-primary text-on-primary text-[12px] font-medium hover:opacity-90"
+            >
+              Approve locally
+            </button>
+          </div>
+        </div>
+      )}
       {/* Header bar */}
       <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 border-b border-outline-variant">
         <div className="flex items-center gap-3 min-w-0">
@@ -2621,27 +3799,40 @@ export function DesktopHandsPanel({
           onSaveWorkflow={onSaveWorkflow}
           onUpdateWorkflow={onUpdateWorkflow}
           onSwitchToWorkflows={() => setMode('workflows')}
+          onSkillSaved={() => setSkillsRefreshKey((k) => k + 1)}
           onNotify={onNotify}
           onRecordingActiveChange={setIsRecordingWorkflow}
         />
       )}
 
       {!collapsed && mode === 'workflows' && (
-        <DesktopHandsWorkflowsView
-          workflows={workflows}
-          isBusy={isBusy}
-          bridgeConnected={bridgeConnected}
-          onRunWorkflow={(wf) => void startWorkflowReplay(wf)}
-          onEditWorkflow={(wf) => {
-            setEditingWorkflow(wf);
-            setMode('record');
-          }}
-          onDeleteWorkflow={onDeleteWorkflow}
-          onRecordNew={() => {
-            setEditingWorkflow(null);
-            setMode('record');
-          }}
-        />
+        <div className="p-4 space-y-4">
+          <DesktopHandsSkillsLibrary
+            legacyWorkflows={workflows}
+            refreshKey={skillsRefreshKey}
+            onRunSkillGoal={(skillGoal, variables, skillId) => {
+              setGoal(skillGoal);
+              setMode('hands');
+              void startTask(skillGoal, { variables, skillId });
+            }}
+            onNotify={onNotify}
+          />
+          <DesktopHandsWorkflowsView
+            workflows={workflows}
+            isBusy={isBusy}
+            bridgeConnected={bridgeConnected}
+            onRunWorkflow={(wf) => void startWorkflowReplay(wf)}
+            onEditWorkflow={(wf) => {
+              setEditingWorkflow(wf);
+              setMode('record');
+            }}
+            onDeleteWorkflow={onDeleteWorkflow}
+            onRecordNew={() => {
+              setEditingWorkflow(null);
+              setMode('record');
+            }}
+          />
+        </div>
       )}
 
       {!collapsed && (mode === 'hands' || mode === 'guide') && (
@@ -2956,9 +4147,10 @@ export function DesktopHandsPanel({
                       onChange={(e) => setMaxSteps(Number(e.target.value))}
                       className="rounded-md bg-surface-container border border-outline-variant px-2 py-1 font-mono text-[11px] text-on-surface focus:outline-none focus:border-primary"
                     >
+                      <option value={3}>3 steps</option>
+                      <option value={6}>6 steps</option>
                       <option value={12}>12 steps</option>
                       <option value={25}>25 steps</option>
-                      <option value={50}>50 steps</option>
                     </select>
                   </label>
                 </div>
@@ -2975,6 +4167,41 @@ export function DesktopHandsPanel({
                   </label>
                 )}
 
+                {bridgeConnected && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-on-surface-variant pt-0.5">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-secondary">
+                      <span className="material-symbols-outlined text-[13px]" aria-hidden="true">terminal</span>
+                      M1 System
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-container border border-outline-variant ${
+                        bridgeModes?.browser ? 'text-secondary' : 'text-on-surface-variant'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[13px]" aria-hidden="true">language</span>
+                      M2 Browser {bridgeModes?.browser ? 'On' : 'Optional'}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-container border border-outline-variant ${
+                        bridgeModes?.uia ? 'text-secondary' : 'text-on-surface-variant'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[13px]" aria-hidden="true">web_asset</span>
+                      M2 UI {bridgeModes?.uia ? 'On' : 'Optional'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-primary">
+                      <span className="material-symbols-outlined text-[13px]" aria-hidden="true">visibility</span>
+                      M3 Vision
+                    </span>
+                    {wsConnected && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-container border border-secondary/40 text-secondary">
+                        <span className="material-symbols-outlined text-[13px]" aria-hidden="true">bolt</span>
+                        WS Live
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {bridgeConnected && bridgeVersion !== REQUIRED_BRIDGE_VERSION && (
                   <p className="font-body text-[11px] text-on-surface-variant">
                     Update tip: re-download{' '}
@@ -2985,7 +4212,7 @@ export function DesktopHandsPanel({
                     >
                       jarvis_hands_bridge.py
                     </a>{' '}
-                    (v{REQUIRED_BRIDGE_VERSION}) and restart it for Teach Once task recording, auto-reconnect, saved pairing token, exact Windows DPI scaling, horizontal scroll, global Esc stop, and batched actions.
+                    (v{REQUIRED_BRIDGE_VERSION}) and restart it for the 3-mode Hybrid Engine (Direct OS + Playwright/pywinauto + Vision fallback), live WebSocket Action Log, Teach Once recording, DPI scaling, and global Esc stop.
                   </p>
                 )}
               </div>
@@ -3049,7 +4276,13 @@ export function DesktopHandsPanel({
                   <div className="min-w-0">
                     <div className="font-mono text-[11px] text-primary tabular-nums">
                       Step {pendingStep.index} of {activeWorkflow ? activeWorkflow.steps.length : maxSteps} ·{' '}
-                      {mode === 'guide' ? 'Your turn' : activeWorkflow ? 'Workflow step' : 'Next action'}
+                      {mode === 'guide'
+                        ? 'Your turn'
+                        : activeWorkflow
+                          ? 'Workflow step'
+                          : activeSkillName
+                            ? `Learned skill: ${activeSkillName}`
+                            : 'Next action'}
                     </div>
                     <div className="font-title text-[14px] font-semibold text-on-surface mt-0.5 break-words">
                       {formatActionLabel(pendingStep.action)}
@@ -3227,10 +4460,463 @@ export function DesktopHandsPanel({
               </div>
             )}
 
-            {statusMessage && !errorMessage && !pendingStep && (
-              <p className="font-body text-[12px] text-on-surface-variant">
-                {statusMessage}
-              </p>
+            {(statusMessage || lastPlanBadge || saveSkillCandidate || ambiguousSkills.length > 0 || skillParamPrompt) && !errorMessage && !pendingStep && (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  {statusMessage && (
+                    <p className="font-body text-[12px] text-on-surface-variant">
+                      {statusMessage}
+                    </p>
+                  )}
+                  {lastPlanBadge && (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-secondary shrink-0">
+                      {lastPlanBadge}
+                    </span>
+                  )}
+                </div>
+
+                {skillParamPrompt && (
+                  <div className="rounded-lg bg-surface-container border border-primary/40 px-3 py-2.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div className="space-y-0.5">
+                        <span className="font-label text-[11px] font-semibold text-on-surface block">
+                          Matched skill: {skillParamPrompt.skillName}
+                        </span>
+                        <p className="font-body text-[11px] text-on-surface-variant">
+                          {skillParamPrompt.error}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSkillParamPrompt(null)}
+                        className="px-2 py-0.5 text-[11px] text-on-surface-variant hover:text-on-surface cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+
+                    {skillParamPrompt.invalidParameters.length > 0 && (
+                      <div className="rounded border border-error/40 bg-error-container/30 px-2.5 py-1.5 space-y-0.5">
+                        {skillParamPrompt.invalidParameters.map((inv) => (
+                          <p key={inv.name} className="font-mono text-[10px] text-error">
+                            {inv.name}: {inv.reason}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+
+                    {skillParamPrompt.code !== 'PROVIDER_INCOMPATIBLE' &&
+                      skillParamPrompt.code !== 'INVALID_STEP' &&
+                      skillParamPrompt.code !== 'INVALID_PRECONDITION' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {Array.from(
+                            new Set([
+                              ...skillParamPrompt.missingParameters,
+                              ...skillParamPrompt.invalidParameters.map((i) => i.name),
+                            ])
+                          ).map((paramName) => (
+                            <label key={paramName} className="flex flex-col gap-1">
+                              <span className="font-mono text-[10px] text-on-surface-variant">
+                                {paramName}
+                              </span>
+                              <input
+                                type="text"
+                                autoComplete="off"
+                                value={skillParamPrompt.values[paramName] ?? ''}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  setSkillParamPrompt((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          values: { ...prev.values, [paramName]: nextVal },
+                                        }
+                                      : null
+                                  );
+                                }}
+                                placeholder={`Enter value for ${paramName}`}
+                                className="rounded bg-surface-container-lowest border border-outline-variant px-2 py-1 font-mono text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+
+                    <div className="flex items-center justify-end gap-2 flex-wrap">
+                      {aiConfigured && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fallbackGoal = skillParamPrompt.goal;
+                            setSkillParamPrompt(null);
+                            void startTask(fallbackGoal, { skipSkillMatch: true });
+                          }}
+                          className="px-2.5 py-1 rounded-md border border-outline-variant bg-surface-container-lowest hover:border-primary font-label text-[11px] text-on-surface cursor-pointer whitespace-nowrap"
+                        >
+                          Plan with AI instead
+                        </button>
+                      )}
+                      {skillParamPrompt.code !== 'PROVIDER_INCOMPATIBLE' &&
+                        skillParamPrompt.code !== 'INVALID_STEP' &&
+                        skillParamPrompt.code !== 'INVALID_PRECONDITION' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const current = skillParamPrompt;
+                              setSkillParamPrompt(null);
+                              void startTask(current.goal, {
+                                skillId: current.skillId,
+                                variables: current.values,
+                              });
+                            }}
+                            className="px-3 py-1 rounded-md bg-primary text-on-primary font-label text-[11px] font-semibold hover:bg-primary-container cursor-pointer whitespace-nowrap"
+                          >
+                            Run Skill (0 AI calls)
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                )}
+
+                {ambiguousSkills.length >= 2 && (
+                  <div className="rounded-lg bg-surface-container border border-tertiary/40 px-3 py-2 space-y-2">
+                    <span className="font-label text-[11px] font-semibold text-tertiary block">
+                      Multiple saved skills match — pick one to run locally (0 AI calls):
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ambiguousSkills.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => {
+                            const runGoal = goal.trim() || cand.triggers[0] || cand.name;
+                            setAmbiguousSkills([]);
+                            void startTask(runGoal, { skillId: cand.id });
+                          }}
+                          className="px-2.5 py-1 rounded-md border border-outline-variant bg-surface-container-lowest hover:border-primary font-label text-[11px] text-on-surface cursor-pointer"
+                        >
+                          {cand.name}{' '}
+                          <span className="font-mono text-[10px] text-on-surface-variant">
+                            ({Math.round(cand.confidence * 100)}%)
+                          </span>
+                        </button>
+                      ))}
+                      {aiConfigured && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const runGoal = goal.trim();
+                            setAmbiguousSkills([]);
+                            if (runGoal) void startTask(runGoal, { skipSkillMatch: true });
+                          }}
+                          className="px-2.5 py-1 rounded-md border border-outline-variant bg-surface-container-lowest hover:border-primary font-label text-[11px] text-on-surface cursor-pointer"
+                        >
+                          Plan with AI instead
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setAmbiguousSkills([])}
+                        className="px-2 py-1 text-[11px] text-on-surface-variant hover:text-on-surface cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {saveSkillCandidate && (
+                  <div className="rounded-lg bg-surface-container border border-primary/30 px-3 py-2.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-body text-[11px] text-on-surface-variant">
+                        {saveSkillCandidate.saved
+                          ? 'Saved as an AI-compiled skill — future matching runs use 0 AI calls.'
+                          : 'Task verified complete. Save as a reusable zero-AI skill?'}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!saveSkillCandidate.saved && !saveSkillCandidate.configOpen && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSaveSkillCandidate((prev) =>
+                                prev ? { ...prev, configOpen: true, overwritePrompt: null } : null
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-md bg-primary text-on-primary font-label text-[11px] font-semibold hover:bg-primary-container cursor-pointer whitespace-nowrap"
+                          >
+                            Save as Skill
+                          </button>
+                        )}
+                        {saveSkillCandidate.saved && (
+                          <span className="px-2 py-0.5 rounded bg-secondary/15 border border-secondary/40 font-mono text-[10px] text-secondary">
+                            Saved
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {saveSkillCandidate.configOpen && !saveSkillCandidate.saved && (
+                      <div className="space-y-2 border-t border-outline-variant/60 pt-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={saveSkillCandidate.name}
+                            onChange={(e) =>
+                              setSaveSkillCandidate((prev) =>
+                                prev ? { ...prev, name: e.target.value, overwritePrompt: null } : null
+                              )
+                            }
+                            placeholder="Skill name (e.g. YouTube Search)"
+                            className="rounded bg-surface-container-lowest border border-outline-variant px-2 py-1 text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                          />
+                          <input
+                            type="text"
+                            maxLength={220}
+                            value={saveSkillCandidate.description}
+                            onChange={(e) =>
+                              setSaveSkillCandidate((prev) =>
+                                prev ? { ...prev, description: e.target.value } : null
+                              )
+                            }
+                            placeholder="Description (optional)"
+                            className="rounded bg-surface-container-lowest border border-outline-variant px-2 py-1 text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={saveSkillCandidate.triggersText}
+                          onChange={(e) =>
+                            setSaveSkillCandidate((prev) =>
+                              prev ? { ...prev, triggersText: e.target.value } : null
+                            )
+                          }
+                          placeholder='Trigger phrases, comma-separated (supports {{topic}}, {{url}}, {{filename}})'
+                          className="w-full rounded bg-surface-container-lowest border border-outline-variant px-2 py-1 font-mono text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={saveSkillCandidate.aliasesText}
+                            onChange={(e) =>
+                              setSaveSkillCandidate((prev) =>
+                                prev ? { ...prev, aliasesText: e.target.value } : null
+                              )
+                            }
+                            placeholder="Aliases, comma-separated (optional)"
+                            className="rounded bg-surface-container-lowest border border-outline-variant px-2 py-1 font-mono text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                          />
+                          <input
+                            type="text"
+                            value={saveSkillCandidate.variablesText}
+                            onChange={(e) =>
+                              setSaveSkillCandidate((prev) =>
+                                prev ? { ...prev, variablesText: e.target.value } : null
+                              )
+                            }
+                            placeholder="Variables, comma-separated (e.g. topic, url)"
+                            className="rounded bg-surface-container-lowest border border-outline-variant px-2 py-1 font-mono text-[11px] text-on-surface focus:outline-none focus:border-primary"
+                          />
+                        </div>
+                        {saveSkillCandidate.suggestedParams && saveSkillCandidate.suggestedParams.length > 0 && (
+                          <div className="rounded border border-outline-variant bg-surface-container-lowest px-2.5 py-1.5 space-y-1">
+                            <span className="font-mono text-[10px] text-on-surface-variant block">
+                              Suggested parameters (replace fixed values with &#123;&#123;name&#125;&#125; in triggers/steps):
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {saveSkillCandidate.suggestedParams.map((sp) => (
+                                <span
+                                  key={`${sp.stepIndex}-${sp.field}-${sp.name}`}
+                                  className="px-2 py-0.5 rounded bg-surface-container border border-outline-variant font-mono text-[10px] text-on-surface"
+                                >
+                                  &#123;&#123;{sp.name}&#125;&#125; ({sp.field}: {sp.currentValue.slice(0, 28)})
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {saveSkillCandidate.overwritePrompt && (
+                          <div className="rounded border border-tertiary/50 bg-tertiary/10 px-2.5 py-1.5 text-[11px] text-tertiary">
+                            {saveSkillCandidate.overwritePrompt}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={Boolean(saveSkillCandidate.suggesting)}
+                            onClick={() => {
+                              const cand = saveSkillCandidate;
+                              if (!cand || cand.suggesting) return;
+                              setSaveSkillCandidate({ ...cand, suggesting: true });
+                              void suggestSkillParams(cand.steps)
+                                .then((suggestions) => {
+                                  const existingVars = cand.variablesText
+                                    .split(',')
+                                    .map((v) => v.trim())
+                                    .filter(Boolean);
+                                  const merged = Array.from(
+                                    new Set([...existingVars, ...suggestions.map((s) => s.name)])
+                                  );
+                                  setSaveSkillCandidate((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          suggesting: false,
+                                          suggestedParams: suggestions,
+                                          variablesText: merged.join(', '),
+                                        }
+                                      : null
+                                  );
+                                })
+                                .catch(() => {
+                                  setSaveSkillCandidate((prev) =>
+                                    prev ? { ...prev, suggesting: false } : null
+                                  );
+                                });
+                            }}
+                            className="px-2 py-1 rounded border border-outline-variant bg-surface-container-lowest hover:border-primary font-label text-[11px] text-on-surface disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            {saveSkillCandidate.suggesting ? 'Detecting...' : 'Suggest Params'}
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSaveSkillCandidate((prev) =>
+                                prev ? { ...prev, configOpen: false, overwritePrompt: null } : null
+                              )
+                            }
+                            className="px-2 py-1 rounded text-[11px] text-on-surface-variant hover:text-on-surface cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={saveSkillCandidate.saving || !saveSkillCandidate.name.trim()}
+                            onClick={() => {
+                              const cand = saveSkillCandidate;
+                              if (!cand || cand.saved || cand.saving) return;
+                              const shouldOverwrite = Boolean(cand.overwritePrompt);
+                              const triggers = cand.triggersText
+                                .split(',')
+                                .map((t) => t.trim())
+                                .filter(Boolean);
+                              const aliases = cand.aliasesText
+                                .split(',')
+                                .map((a) => a.trim())
+                                .filter(Boolean);
+                              const variables = cand.variablesText
+                                .split(',')
+                                .map((v) => v.trim().replace(/[{}]/g, ''))
+                                .filter((v) => /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/.test(v))
+                                .map((v) => ({ name: v, required: true, type: 'text' as const }));
+                              setSaveSkillCandidate({ ...cand, saving: true });
+                              void saveCompiledSkill({
+                                name: cand.name.trim().slice(0, 80),
+                                triggers: triggers.length > 0 ? triggers : [cand.name.trim()],
+                                aliases,
+                                description: cand.description.trim() || `Compiled skill for: ${cand.goal}`,
+                                variables,
+                                strategy: cand.strategy,
+                                steps: cand.steps,
+                                source: 'ai_compiled',
+                                overwrite: shouldOverwrite,
+                                verifiedExecution: true,
+                                userApproved: true,
+                              })
+                                .then((saved) => {
+                                  setSaveSkillCandidate({
+                                    ...cand,
+                                    saved: true,
+                                    saving: false,
+                                    configOpen: false,
+                                    overwritePrompt: null,
+                                  });
+                                  setSkillsRefreshKey((k) => k + 1);
+                                  setLastPlanBadge(`Skill saved: ${saved.name} (0 AI calls)`);
+                                  onNotify('Skill saved', `Future runs of "${saved.name}" use zero AI calls.`, 'secondary');
+                                })
+                                .catch((err) => {
+                                  if (err instanceof SkillConflictError) {
+                                    setSaveSkillCandidate({
+                                      ...cand,
+                                      saving: false,
+                                      overwritePrompt: `${err.message} Click "Overwrite Skill" to replace it.`,
+                                    });
+                                    return;
+                                  }
+                                  setSaveSkillCandidate({ ...cand, saving: false });
+                                  setErrorMessage(err instanceof Error ? err.message : 'Could not save skill.');
+                                });
+                            }}
+                            className="px-3 py-1 rounded-md bg-primary text-on-primary font-label text-[11px] font-semibold hover:bg-primary-container disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            {saveSkillCandidate.saving
+                              ? 'Saving...'
+                              : saveSkillCandidate.overwritePrompt
+                                ? 'Overwrite Skill'
+                                : 'Confirm Save'}
+                          </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <BrowserCdpSection
+              activeTaskId={browserTaskState?.taskId}
+              activeTaskLabel={browserTaskState?.label}
+              activeProgressPct={browserTaskState?.progressPct}
+              onStatusChange={setBrowserCdpStatus}
+            />
+
+            <PerceptionStatusStrip
+              activeWindowFallback={activeWindowTitle}
+              activeTabFallback={browserCdpStatus?.activeTabTitle || browserCdpStatus?.activeTabUrl}
+            />
+
+            {/* Execution Mode & Measured Telemetry Dashboard */}
+            {(engineMode !== 'idle' || runTelemetry || activeWindowTitle) && (
+              <div className="rounded-lg border border-outline-variant bg-surface-container/60 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`uppercase font-semibold px-1.5 py-0.5 rounded border ${
+                      isRecordingWorkflow || engineMode === 'learning'
+                        ? 'border-tertiary/50 text-tertiary bg-tertiary/10'
+                        : engineMode === 'completed'
+                          ? 'border-secondary/50 text-secondary bg-secondary/10'
+                          : engineMode === 'failed' || engineMode === 'stopped'
+                            ? 'border-error/50 text-error bg-error/10'
+                            : 'border-primary/40 text-primary bg-primary/10'
+                    }`}
+                  >
+                    {isRecordingWorkflow ? 'learning' : engineMode}
+                  </span>
+                  {activeWindowTitle && (
+                    <span className="text-on-surface-variant truncate max-w-[160px]" title={activeWindowTitle}>
+                      Win: {activeWindowTitle}
+                    </span>
+                  )}
+                </div>
+                {runTelemetry && (
+                  <div className="flex flex-wrap items-center gap-2.5 text-on-surface-variant tabular-nums">
+                    <span>AI: {runTelemetry.aiCalls ?? 0}</span>
+                    {(runTelemetry.recoveryAttempts ?? 0) > 0 && (
+                      <span className="text-tertiary">Retry: {runTelemetry.recoveryAttempts}</span>
+                    )}
+                    <span>Intent {Math.round(runTelemetry.intentMs)}ms</span>
+                    <span>Lookup {Math.round(runTelemetry.skillLookupMs)}ms</span>
+                    {runTelemetry.aiPlanMs > 0 && <span>Plan {Math.round(runTelemetry.aiPlanMs)}ms</span>}
+                    <span>Compile {Math.round(runTelemetry.compileMs)}ms</span>
+                    {typeof runTelemetry.dispatchMs === 'number' && runTelemetry.dispatchMs > 0 && (
+                      <span>Exec {Math.round(runTelemetry.dispatchMs)}ms</span>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Action timeline */}
@@ -3273,11 +4959,21 @@ export function DesktopHandsPanel({
                     return (
                       <li key={step.id} className="py-2 flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="font-body text-[12px] font-medium text-on-surface truncate">
-                            <span className="font-mono text-[11px] text-on-surface-variant tabular-nums mr-1.5">
+                          <div className="font-body text-[12px] font-medium text-on-surface flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono text-[11px] text-on-surface-variant tabular-nums">
                               {String(step.index).padStart(2, '0')}.
                             </span>
-                            {formatActionLabel(step.action)}
+                            {step.mode && (
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container border border-outline-variant text-primary shrink-0">
+                                {formatModeLabel(step.mode)}
+                              </span>
+                            )}
+                            <span className="truncate">{formatActionLabel(step.action)}</span>
+                            {typeof step.elapsedMs === 'number' && (
+                              <span className="font-mono text-[10px] text-on-surface-variant tabular-nums shrink-0">
+                                {step.elapsedMs}ms
+                              </span>
+                            )}
                           </div>
                           {(() => {
                             const note = (step.resultNote || '').trim();

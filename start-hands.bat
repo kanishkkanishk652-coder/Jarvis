@@ -49,6 +49,17 @@ if errorlevel 1 (
   )
 )
 
+echo Checking optional Mode 2 Hybrid Engine packages (playwright, pywinauto)...
+"%VENV_DIR%\Scripts\python.exe" -c "import playwright, pywinauto" >nul 2>nul
+if errorlevel 1 (
+  echo Note: Optional Mode 2 browser/Windows UI automation packages are not installed yet.
+  echo To enable fast DOM/UI automation, run:
+  echo   "%VENV_DIR%\Scripts\python.exe" -m pip install playwright pywinauto
+  echo   "%VENV_DIR%\Scripts\python.exe" -m playwright install chromium
+  echo Continuing with Mode 1 (Direct System) and Mode 3 (Visual Fallback)...
+  echo.
+)
+
 if exist "%~dp0jarvis_hands_bridge (1).py" (
   echo Note: Found "jarvis_hands_bridge (1).py" in this folder. If you downloaded a newer version, delete the old "jarvis_hands_bridge.py" and rename the newer file to "jarvis_hands_bridge.py".
   echo.

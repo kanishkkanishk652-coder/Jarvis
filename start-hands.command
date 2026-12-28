@@ -34,5 +34,13 @@ if ! "$VENV_DIR/bin/python" -c "import pyautogui, PIL, mss" >/dev/null 2>&1; the
   "$VENV_DIR/bin/python" -m pip install pyautogui pillow mss
 fi
 
+if ! "$VENV_DIR/bin/python" -c "import playwright" >/dev/null 2>&1; then
+  echo "Note: Optional Mode 2 browser automation (playwright) is not installed yet."
+  echo "To enable it, run:"
+  echo "  \"$VENV_DIR/bin/python\" -m pip install playwright && \"$VENV_DIR/bin/python\" -m playwright install chromium"
+  echo "Continuing with Mode 1 (Direct System) and Mode 3 (Visual Fallback)..."
+  echo ""
+fi
+
 echo ""
 exec "$VENV_DIR/bin/python" "$SCRIPT_PATH" --persist-token --replace "$@"

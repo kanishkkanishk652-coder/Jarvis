@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { NavSection } from '../types/jarvis';
 
 interface LeftNavRailProps {
@@ -23,12 +24,12 @@ const NAV_ITEMS: Array<{
   { id: 'desktop-hands', label: 'Desktop Hands', icon: 'pan_tool_alt' },
   { id: 'briefing', label: 'Briefing & Gmail', icon: 'calendar_today' },
   { id: 'website-studio', label: 'Voice Web Studio', icon: 'web' },
-  { id: 'work-hub', label: 'Creator & Work', icon: 'rocket_launch' },
+  { id: 'work-hub', label: 'Social Hub', icon: 'rocket_launch' },
   { id: 'voice-gesture-config', label: 'Voice & Gesture', icon: 'waving_hand' },
   { id: 'task-manager', label: 'Tasks', icon: 'task_alt' },
 ];
 
-export function LeftNavRail({
+export const LeftNavRail = memo(function LeftNavRail({
   activeSection,
   onSelectSection,
   focusShield,
@@ -234,4 +235,4 @@ export function LeftNavRail({
       </div>
     </aside>
   );
-}
+});

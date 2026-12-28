@@ -1,0 +1,84 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny everything
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRole(role) {
+      return role in ['converted', 'thumbnail', 'cover', 'subtitle', 'generated'];
+    }
+
+    function isAllowedMediaContentType(contentType) {
+      return contentType is string && (
+        // Supported video formats
+        contentType == 'video/mp4'
+        || contentType == 'video/quicktime'
+        || contentType == 'video/x-m4v'
+        || contentType == 'video/webm'
+        // Supported raster image formats (SVG explicitly excluded)
+        || contentType == 'image/jpeg'
+        || contentType == 'image/png'
+        || contentType == 'image/webp'
+        || contentType == 'image/gif'
+        // Supported subtitle formats
+        || contentType == 'text/vtt'
+        || contentType == 'application/x-subrip'
+        || contentType == 'text/plain'
+      );
+    }
+
+    function isWithinSizeLimit(contentType) {
+      return (contentType.matches('^video/.*') && request.resource.size > 0 && request.resource.size <= 262144000)
+        || (contentType.matches('^image/.*') && request.resource.size > 0 && request.resource.size <= 20971520)
+        || ((contentType == 'text/vtt' || contentType == 'application/x-subrip' || contentType == 'text/plain')
+            && request.resource.size > 0 && request.resource.size <= 2097152);
+    }
+
+    // Immutable original uploads: create-only, NEVER overwritten (update denied).
+    match /users/{userId}/media/originals/{assetId}/{fileName} {
+      allow read: if isOwner(userId) && isValidId(assetId);
+      allow create: if isOwner(userId)
+        && isValidId(assetId)
+        && fileName.size() >= 1
+        && fileName.size() <= 160
+        && !fileName.matches('.*\\.\\..*')
+        && resource == null
+        && isAllowedMediaContentType(request.resource.contentType)
+        && isWithinSizeLimit(request.resource.contentType);
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(assetId);
+    }
+
+    // Separate storage tree for derived assets linked to a parent original asset.
+    match /users/{userId}/media/derivatives/{parentAssetId}/{role}/{assetId}/{fileName} {
+      allow read: if isOwner(userId) && isValidId(parentAssetId) && isValidRole(role) && isValidId(assetId);
+      allow create: if isOwner(userId)
+        && isValidId(parentAssetId)
+        && isValidRole(role)
+        && isValidId(assetId)
+        && fileName.size() >= 1
+        && fileName.size() <= 160
+        && !fileName.matches('.*\\.\\..*')
+        && resource == null
+        && isAllowedMediaContentType(request.resource.contentType)
+        && isWithinSizeLimit(request.resource.contentType);
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(parentAssetId) && isValidRole(role) && isValidId(assetId);
+    }
+  }
+}

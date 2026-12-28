@@ -97,36 +97,85 @@ echo [4/4] Starting Desktop Hands silently in the background...
 start "" "%PYW_EXE%" "%SCRIPT_PATH%" --persist-token --replace --quiet
 
 timeout /t 2 /nobreak >nul
-set "BRIDGE_OK="
-for /f "usebackq delims=" %%H in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:47821/health' -TimeoutSec 2; if ($r.ok) { 'OK' } } catch {}"`) do (
-  set "BRIDGE_OK=%%H"
+set "BRIDGE_STATUS=STARTUP_FAILURE"
+set "BRIDGE_DETAIL=NO_LISTENER"
+set "J_PAIR_TOKEN=%PAIR_TOKEN%"
+for /f "usebackq tokens=1,2 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { $r = Invoke-RestMethod -Uri 'http://127.0.0.1:47821/health' -Headers @{ Authorization = 'Bearer ' + $env:J_PAIR_TOKEN } -TimeoutSec 3; if ($r -and $r.ok -eq $true -and $r.authorized -eq $true) { 'RUNNING|VERIFIED' } elseif ($r -and $r.ok -eq $true) { 'MISMATCH|WRONG_TOKEN' } else { 'STARTUP_FAILURE|INVALID_RESPONSE' } } catch { $busy = $false; try { $c = New-Object System.Net.Sockets.TcpClient; $ar = $c.BeginConnect('127.0.0.1', 47821, $null, $null); if ($ar.AsyncWaitHandle.WaitOne(350) -and $c.Connected) { $busy = $true }; $c.Close() } catch {}; if ($busy) { 'STARTUP_FAILURE|PORT_OCCUPIED' } else { 'STARTUP_FAILURE|NO_LISTENER' } }"`) do (
+  set "BRIDGE_STATUS=%%A"
+  set "BRIDGE_DETAIL=%%B"
 )
-
-<nul set /p="%PAIR_TOKEN%" | clip >nul 2>nul
+set "J_PAIR_TOKEN="
 
 echo.
+if "%BRIDGE_STATUS%"=="RUNNING" (
+  <nul set /p="%PAIR_TOKEN%" | clip >nul 2>nul
+  echo ====================================================================
+  echo   J.A.R.V.I.S. Desktop Hands Auto-Start is Ready!
+  echo ====================================================================
+  echo   Status        : RUNNING ^(http://localhost:47821, token verified^)
+  echo   Pairing Token : %PAIR_TOKEN%
+  echo                   ^(Copied to your clipboard automatically^)
+  echo   Auto-Start    : Enabled in Windows Startup folder
+  echo   Network Scope : Local computer only ^(127.0.0.1^)
+  echo   Emergency Stop: Press Esc anywhere or slam mouse to top-left corner
+  echo ====================================================================
+  echo.
+  echo Next:
+  echo   1. In J.A.R.V.I.S., click "Connect Computer".
+  echo   2. Paste the Pairing Token above ^(Ctrl+V^).
+  echo   3. Optionally check "Remember bridge URL on this browser" and click Connect.
+  echo      ^(For security, the token stays in browser memory and clears on refresh.^)
+  echo.
+  echo You can now close this window. Keep this folder in place so Windows
+  echo can auto-start the bridge after every reboot. To remove auto-start
+  echo later, run uninstall-hands-startup.bat.
+  echo.
+  pause
+  exit /b 0
+)
+
+if "%BRIDGE_STATUS%"=="MISMATCH" (
+  echo ====================================================================
+  echo   J.A.R.V.I.S. Desktop Hands - MISMATCH ^(Not Ready^)
+  echo ====================================================================
+  echo   Status        : MISMATCH - an existing Desktop Hands bridge is
+  echo                   already occupying port 47821 with a DIFFERENT token.
+  echo   Clipboard     : Not updated ^(token was NOT copied because the
+  echo                   running bridge rejected it^).
+  echo   Auto-Start    : Startup shortcut configured for future logins.
+  echo.
+  echo Fix:
+  echo   1. Close any open Desktop Hands window ^(or end python.exe/pythonw.exe
+  echo      in Task Manager^).
+  echo   2. Re-run install-hands-startup.bat.
+  echo ====================================================================
+  echo.
+  pause
+  exit /b 1
+)
+
 echo ====================================================================
-echo   J.A.R.V.I.S. Desktop Hands Auto-Start is Ready!
+echo   J.A.R.V.I.S. Desktop Hands - STARTUP FAILURE ^(Not Ready^)
 echo ====================================================================
-if "%BRIDGE_OK%"=="OK" (
-  echo   Status        : Running silently on http://localhost:47821
+if "%BRIDGE_DETAIL%"=="PORT_OCCUPIED" (
+  echo   Status        : STARTUP FAILURE - another program is occupying
+  echo                   port 47821 and did not answer as Desktop Hands.
+) else if "%BRIDGE_DETAIL%"=="INVALID_RESPONSE" (
+  echo   Status        : STARTUP FAILURE - port 47821 returned an unexpected
+  echo                   response instead of a valid Desktop Hands health check.
 ) else (
-  echo   Status        : Starting up ^(if an older window is open, close it and re-run^)
+  echo   Status        : STARTUP FAILURE - the bridge did not respond on
+  echo                   http://127.0.0.1:47821 after launching.
 )
-echo   Pairing Token : %PAIR_TOKEN%
-echo                   ^(Copied to your clipboard automatically^)
-echo   Auto-Start    : Enabled in Windows Startup folder
-echo   Network Scope : Local computer only ^(127.0.0.1^)
-echo   Emergency Stop: Press Esc anywhere or slam mouse to top-left corner
+echo   Clipboard     : Not updated ^(token was NOT copied^).
+echo   Auto-Start    : Startup shortcut configured for future logins.
+echo.
+echo Fix:
+echo   1. Check whether another service or python.exe/pythonw.exe is using
+echo      port 47821 ^(netstat -ano ^| findstr :47821^).
+echo   2. Close conflicting processes and re-run install-hands-startup.bat.
 echo ====================================================================
-echo.
-echo Next ^(one time only^):
-echo   1. In J.A.R.V.I.S., click "Connect Computer".
-echo   2. Paste the Pairing Token above.
-echo   3. Check "Remember this PC ^& auto-connect" and click Connect.
-echo.
-echo You can now close this window. Keep this folder in place so Windows
-echo can auto-start the bridge after every reboot. To remove auto-start
-echo later, run uninstall-hands-startup.bat.
 echo.
 pause
+exit /b 1
+

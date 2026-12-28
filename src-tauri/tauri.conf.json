@@ -1,0 +1,56 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "J.A.R.V.I.S.",
+  "version": "0.7.3",
+  "identifier": "com.jarvis.commandcenter",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:3000",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "J.A.R.V.I.S. Command Center",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost https://*.googleapis.com https://*.firebaseio.com https://*.run.app http://127.0.0.1:47821 http://localhost:47821 ws://127.0.0.1:47821 ws://localhost:47821; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "Productivity",
+    "shortDescription": "J.A.R.V.I.S. dual-mode desktop and web command center",
+    "longDescription": "J.A.R.V.I.S. Command Center packaged with Tauri 2, preserving local SQLite skills, Browser CDP, Stage 5 perception, DPAPI device credentials, and optional Python UIA worker.",
+    "targets": ["nsis", "msi"],
+    "icon": [
+      "../public/pwa-512x512.png"
+    ],
+    "resources": [
+      "../scripts/jarvis_hands_bridge.py",
+      "../scripts/windows_uia_events_validation.py"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "allowDowngrades": false,
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "displayLanguageSelector": false,
+        "installerHooks": "./nsis/installer-hooks.nsh"
+      }
+    }
+  }
+}

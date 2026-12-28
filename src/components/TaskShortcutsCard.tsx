@@ -1,3 +1,5 @@
+import { memo } from 'react';
+
 interface TaskShortcutsCardProps {
   disabled: boolean;
   onNewTaskShortcut: () => void;
@@ -6,7 +8,7 @@ interface TaskShortcutsCardProps {
   onDeferTasks: () => void;
 }
 
-export function TaskShortcutsCard({
+export const TaskShortcutsCard = memo(function TaskShortcutsCard({
   disabled,
   onNewTaskShortcut,
   onStart25mTimer,
@@ -78,4 +80,4 @@ export function TaskShortcutsCard({
       </div>
     </div>
   );
-}
+});

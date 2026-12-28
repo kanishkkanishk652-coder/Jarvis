@@ -15,12 +15,16 @@ interface SystemSetupModalProps {
   aiProvider: string | null;
   liveVoiceSupported: boolean;
   webSearchReady?: boolean;
+  webSearchProviders?: string[];
+  geminiStatus?: 'connected' | 'unverified' | 'missing' | 'rate-limited' | 'error';
   isOnline?: boolean;
   locationPrefs?: LocationPrefs;
   onUpdateLocationPrefs?: (next: LocationPrefs) => void;
   workspaceConnected: boolean;
   onReconnectWorkspace: () => void;
   onOpenDesktopHandsSetup?: () => void;
+  onOpenApiKeysModal?: () => void;
+  onOpenFirstRunWizard?: () => void;
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -39,12 +43,16 @@ export function SystemSetupModal({
   aiProvider,
   liveVoiceSupported,
   webSearchReady = true,
+  webSearchProviders = [],
+  geminiStatus = 'connected',
   isOnline = true,
   locationPrefs,
   onUpdateLocationPrefs,
   workspaceConnected,
   onReconnectWorkspace,
   onOpenDesktopHandsSetup,
+  onOpenApiKeysModal,
+  onOpenFirstRunWizard,
 }: SystemSetupModalProps) {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [cityDraft, setCityDraft] = useState(locationPrefs?.defaultCity ?? '');
@@ -156,9 +164,9 @@ export function SystemSetupModal({
             <p className="font-body text-[11px] text-on-surface-variant mt-0.5">
               {liveVoiceSupported
                 ? 'Gemini Live real-time audio & screen-watch enabled.'
-                : aiConfigured
-                  ? 'Universal Hands-Free Voice Loop active ("Wake up Jarvis" & "Jarvis goodbye").'
-                  : 'Run npm run setup on your computer to add any AI key.'}
+                : geminiStatus === 'rate-limited'
+                  ? 'Live Voice paused — Gemini quota reached. Text chat still works.'
+                  : 'Live Voice requires a Gemini API key. Text chat uses your selected provider.'}
             </p>
           </div>
 
@@ -211,14 +219,28 @@ export function SystemSetupModal({
             </span>
             <span className="font-title text-[14px] font-semibold text-on-surface">
               {webSearchReady
-                ? 'Google Search Grounding'
+                ? webSearchProviders.length > 0
+                  ? webSearchProviders
+                      .map((p) =>
+                        p === 'google_search'
+                          ? 'Google Search'
+                          : p === 'tavily'
+                            ? 'Tavily'
+                            : p === 'serper'
+                              ? 'Serper'
+                              : p === 'openrouter_online'
+                                ? 'OpenRouter Web'
+                                : p
+                      )
+                      .join(' → ')
+                  : 'Multi-Provider Web Search'
                 : 'Live Web Search: Offline / Needs API Key'}
             </span>
             <p className="font-body text-[11px] text-on-surface-variant mt-0.5">
               {webSearchReady
-                ? 'Enabled for chat and Live Voice to check weather, cricket/sports scores, news, and prices with source citations.'
+                ? 'Works with any chat provider via automatic grounding and fallback citations (up to 6 verified links per reply).'
                 : isOnline
-                  ? 'Set GEMINI_API_KEY in your server .env file or deployment environment secrets. Local notes, tasks, memories, and workflows still work.'
+                  ? 'Add a Gemini, Tavily, or Serper key in API Keys & Providers (or .env). Local notes, tasks, memories, and workflows still work.'
                   : 'Your device is offline. Reconnect to run live web lookups; local notes, tasks, memories, and workflows still work.'}
             </p>
           </div>
@@ -230,6 +252,32 @@ export function SystemSetupModal({
             {webSearchReady ? 'Active' : isOnline ? 'Needs Key' : 'Offline'}
           </span>
         </div>
+
+        {onOpenApiKeysModal && (
+          <div className="rounded-xl bg-surface-container-low border border-outline-variant p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="font-title text-[14px] font-semibold text-on-surface">
+                API Keys &amp; Providers (BYOK Vault)
+              </span>
+              <span className="font-body text-[12px] text-on-surface-variant">
+                Add, test, switch, or clear keys for Gemini, OpenRouter, Groq, OpenAI, Anthropic, Ollama, Tavily, and Serper.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenApiKeysModal();
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-on-primary font-label text-[12px] font-semibold hover:bg-primary-container transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                vpn_key
+              </span>
+              <span>Manage Keys</span>
+            </button>
+          </div>
+        )}
 
         {/* Default Location & Timezone */}
         {onUpdateLocationPrefs && (
@@ -366,6 +414,29 @@ export function SystemSetupModal({
           </div>
         )}
 
+        {onOpenFirstRunWizard && (
+          <div className="rounded-xl bg-surface-container-low border border-outline-variant p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="font-title text-[14px] font-semibold text-on-surface">
+                Desktop Setup &amp; Repair
+              </span>
+              <span className="font-body text-[12px] text-on-surface-variant">
+                Run the guided system check, register this computer securely, or repair the desktop helper.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenFirstRunWizard}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-surface-container-high border border-outline-variant font-label text-[12px] font-semibold text-on-surface hover:border-primary hover:text-primary transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                build
+              </span>
+              <span>Run Setup Wizard</span>
+            </button>
+          </div>
+        )}
+
         {/* Local Computer Setup Guide */}
         <div className="rounded-xl bg-surface-container-lowest border border-outline-variant p-4 flex flex-col gap-3">
           <div>
@@ -373,7 +444,7 @@ export function SystemSetupModal({
               Run on Your Computer with Any AI Key
             </h3>
             <p className="font-body text-[12px] text-on-surface-variant mt-0.5">
-              Supports Gemini, OpenAI, Claude, OpenRouter, Groq, and local Ollama. Keys stay safely in your local .env file.
+              Bring your own key for Gemini, OpenRouter, Groq, OpenAI, Claude, or local Ollama — plus optional Tavily or Serper search fallbacks. <strong>Live Voice requires Gemini</strong>, while text chat and web search use whichever keys you configure.
             </p>
           </div>
 

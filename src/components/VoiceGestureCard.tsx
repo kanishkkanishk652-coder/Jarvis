@@ -18,6 +18,8 @@ interface VoiceGestureCardProps {
   onChange: (next: VoiceGestureConfig) => void;
   onTestVoice?: () => void;
   testingVoice?: boolean;
+  geminiLiveReady?: boolean;
+  onOpenApiKeysModal?: () => void;
 }
 
 const CAPTURE_MODES: Array<{ value: CaptureMode; label: string }> = [
@@ -31,6 +33,8 @@ export function VoiceGestureCard({
   onChange,
   onTestVoice,
   testingVoice = false,
+  geminiLiveReady = true,
+  onOpenApiKeysModal,
 }: VoiceGestureCardProps) {
   const activePersona = getPersonaOption(config.persona);
   const activeHumor =
@@ -51,6 +55,23 @@ export function VoiceGestureCard({
           Audio &amp; Cam
         </span>
       </div>
+
+      {!geminiLiveReady && (
+        <div className="rounded-lg bg-surface-container border border-primary/35 px-3 py-2 flex items-center justify-between gap-2">
+          <span className="font-body text-[11px] text-on-surface-variant">
+            Live Voice requires a Gemini API key.
+          </span>
+          {onOpenApiKeysModal && (
+            <button
+              type="button"
+              onClick={onOpenApiKeysModal}
+              className="font-label text-[11px] font-semibold text-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Add Key
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Spoken Replies Toggle, Voice Personas, Language & Humor */}
       <div className="rounded-lg bg-surface-container p-4 border border-outline-variant flex flex-col gap-3">

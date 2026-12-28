@@ -14,21 +14,35 @@ import {
   getFirestore,
   initializeFirestore,
 } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const databaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 function createFirestoreInstance() {
+  const isBrowser = typeof window !== 'undefined';
+  const settings = isBrowser
+    ? {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
+        ignoreUndefinedProperties: true,
+      }
+    : { ignoreUndefinedProperties: true };
   try {
     return databaseId
-      ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, databaseId)
-      : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+      ? initializeFirestore(app, settings, databaseId)
+      : initializeFirestore(app, settings);
   } catch {
     return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
   }
 }
 export const db = createFirestoreInstance();
 export const auth = getAuth(app);
+const storageBucket = (firebaseConfig as { storageBucket?: string }).storageBucket;
+export const configuredStorageBucket = storageBucket || null;
+export const storage = storageBucket
+  ? getStorage(app, `gs://${storageBucket.replace(/^gs:\/\//, '')}`)
+  : getStorage(app);
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/calendar.events.readonly',
@@ -77,21 +91,44 @@ function writeStoredAccessToken(token: string) {
 let cachedAccessToken: string | null =
   typeof window !== 'undefined' ? readStoredAccessToken() : null;
 
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  if (code === 'unavailable' || code === 'deadline-exceeded') {
+    return true;
+  }
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    msg.includes('the client is offline') ||
+    msg.includes('Could not reach Cloud Firestore backend') ||
+    msg.includes("Backend didn't respond")
+  );
+}
+
+let lastTestedUid: string | null = null;
+
 async function testConnection() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid || lastTestedUid === currentUid) {
+    return;
+  }
+  lastTestedUid = currentUid;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error(
-        `Please check your Firebase configuration. Could not reach Firestore database "${databaseId || '(default)'}" in project "${firebaseConfig.projectId}". Ensure Cloud Firestore is created/enabled and reachable.`
+    const code = (error as { code?: string })?.code;
+    if (code === 'permission-denied') {
+      return;
+    }
+    if (isFirestoreOfflineError(error)) {
+      console.warn(
+        `Cloud Firestore database "${databaseId || '(default)'}" in project "${firebaseConfig.projectId}" is temporarily unreachable. Operating in offline mode until connectivity returns.`
       );
     }
   }
 }
-testConnection();
 
 export enum OperationType {
   CREATE = 'create',
@@ -165,6 +202,7 @@ export function initAuth(
   return onAuthStateChanged(auth, async (user: User | null) => {
     await redirectCheckPromise;
     if (user) {
+      void testConnection();
       if (!cachedAccessToken) {
         cachedAccessToken = readStoredAccessToken();
       }
@@ -172,6 +210,7 @@ export function initAuth(
         onAuthSuccess?.(user, cachedAccessToken || '');
       }
     } else {
+      lastTestedUid = null;
       clearAccessToken();
       onAuthFailure?.();
     }

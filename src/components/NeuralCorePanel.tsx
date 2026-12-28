@@ -37,9 +37,13 @@ interface NeuralCorePanelProps {
   onResetFocusTimer: () => void;
   webSearchReady?: boolean;
   webSearchChecked?: boolean;
+  webSearchProvider?: string | null;
+  geminiLiveReady?: boolean;
+  geminiStatus?: 'connected' | 'unverified' | 'missing' | 'rate-limited' | 'error';
   isOnline?: boolean;
   locationPrefs?: LocationPrefs;
   onOpenSetupModal?: () => void;
+  onOpenApiKeysModal?: () => void;
 }
 
 interface SpeechRecognitionInstance {
@@ -86,9 +90,13 @@ export function NeuralCorePanel({
   onResetFocusTimer,
   webSearchReady = true,
   webSearchChecked = false,
+  webSearchProvider = null,
+  geminiLiveReady = true,
+  geminiStatus = 'connected',
   isOnline = true,
   locationPrefs,
   onOpenSetupModal,
+  onOpenApiKeysModal,
 }: NeuralCorePanelProps) {
   const [inputValue, setInputValue] = useState('');
   const [dictating, setDictating] = useState(false);
@@ -291,8 +299,8 @@ export function NeuralCorePanel({
         <p className="font-body text-[14px] leading-[20px] text-on-surface-variant text-pretty">
           {liveStatus === 'live'
             ? `Hands-free voice connected. Say "${assistantName} goodbye" to turn the mic completely off.`
-            : liveVoiceMode === 'universal'
-              ? `Tap the core for hands-free voice, or say "Wake up ${assistantName}" to wake & greet.`
+            : !geminiLiveReady
+              ? 'Live Voice requires a Gemini API key. Text chat uses your selected provider.'
               : `Tap the core for Gemini Live voice, or enable the "Wake up ${assistantName}" wake listener.`}
         </p>
       </div>
@@ -396,6 +404,43 @@ export function NeuralCorePanel({
         </div>
       )}
 
+      {!geminiLiveReady && webSearchChecked && (
+        <div
+          role="status"
+          className="w-full rounded-lg bg-surface-container border border-primary/35 px-3.5 py-2.5 flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <span
+              className="material-symbols-outlined text-[17px] text-primary shrink-0 mt-0.5"
+              aria-hidden="true"
+            >
+              mic_off
+            </span>
+            <div className="min-w-0">
+              <div className="font-mono text-[11px] leading-[16px] font-semibold text-primary">
+                {geminiStatus === 'rate-limited'
+                  ? 'Live Voice paused — Gemini quota reached'
+                  : 'Live Voice requires a Gemini API key'}
+              </div>
+              <p className="font-body text-[12px] leading-[17px] text-on-surface-variant mt-0.5">
+                {geminiStatus === 'rate-limited'
+                  ? 'Your text chat provider keeps working normally. Update your Gemini key or retry after the quota resets.'
+                  : 'Add your own Gemini key to enable real-time voice and screen-watch. Text chat continues with your chosen provider.'}
+              </p>
+            </div>
+          </div>
+          {(onOpenApiKeysModal || onOpenSetupModal) && (
+            <button
+              type="button"
+              onClick={onOpenApiKeysModal || onOpenSetupModal}
+              className="font-label text-[11px] font-semibold text-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer mt-0.5"
+            >
+              API Keys
+            </button>
+          )}
+        </div>
+      )}
+
       {!webSearchReady && (
         <div
           role="status"
@@ -414,15 +459,15 @@ export function NeuralCorePanel({
               </div>
               <p className="font-body text-[12px] leading-[17px] text-on-surface-variant mt-0.5">
                 {isOnline
-                  ? 'Add a Gemini API key in server setup to enable live weather, scores, and news. Local tasks, notes, memories, and workflows still work.'
+                  ? 'Add a Gemini, Tavily, or Serper key in API Keys & Providers for live weather, scores, and news. Local tasks, notes, memories, and workflows still work.'
                   : 'Reconnect to run live web lookups. Local tasks, notes, memories, and workflows still work.'}
               </p>
             </div>
           </div>
-          {onOpenSetupModal && (
+          {(onOpenApiKeysModal || onOpenSetupModal) && (
             <button
               type="button"
-              onClick={onOpenSetupModal}
+              onClick={onOpenApiKeysModal || onOpenSetupModal}
               className="font-label text-[11px] font-semibold text-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer mt-0.5"
             >
               Setup
@@ -457,7 +502,15 @@ export function NeuralCorePanel({
             <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
               language
             </span>
-            <span>Google Search grounded</span>
+            <span>
+              {webSearchProvider === 'tavily'
+                ? 'Tavily Search ready'
+                : webSearchProvider === 'serper'
+                  ? 'Serper Search ready'
+                  : webSearchProvider === 'openrouter_online'
+                    ? 'OpenRouter Web ready'
+                    : 'Google Search grounded'}
+            </span>
           </span>
         )}
       </div>

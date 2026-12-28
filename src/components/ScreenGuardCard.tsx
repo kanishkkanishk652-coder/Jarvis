@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react';
+import { memo, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react';
 import type { DocumentMistake } from '../types/jarvis';
 
 interface ScreenGuardCardProps {
@@ -17,7 +17,7 @@ interface ScreenGuardCardProps {
   onClearMistakes: () => void;
 }
 
-export function ScreenGuardCard({
+export const ScreenGuardCard = memo(function ScreenGuardCard({
   screenSharing,
   screenStream,
   liveStatus,
@@ -289,4 +289,4 @@ export function ScreenGuardCard({
       </div>
     </div>
   );
-}
+});

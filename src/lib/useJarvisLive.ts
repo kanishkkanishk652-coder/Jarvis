@@ -78,10 +78,16 @@ interface UseJarvisLiveOptions {
   userName?: string;
   wakeWordEnabled: boolean;
   liveVoiceSupported?: boolean;
+  geminiStatus?: 'connected' | 'unverified' | 'missing' | 'rate-limited' | 'error';
+  onGeminiKeyRequired?: () => void;
   getWorkspaceContext: () => Record<string, unknown>;
   onAction: (action: JarvisAction) => void;
   onMistake: (mistake: LiveMistakePayload) => void;
-  onSearchSources?: (payload: { sources: SearchCitation[]; groundedAt?: string }) => void;
+  onSearchSources?: (payload: {
+    sources: SearchCitation[];
+    groundedAt?: string;
+    searchProvider?: string | null;
+  }) => void;
   onTurnTranscript: (role: 'user' | 'assistant', text: string) => void;
   onError: (message: string) => void;
 }
@@ -140,6 +146,8 @@ export function useJarvisLive({
   userName,
   wakeWordEnabled,
   liveVoiceSupported = true,
+  geminiStatus = 'missing',
+  onGeminiKeyRequired,
   getWorkspaceContext,
   onAction,
   onMistake,
@@ -178,6 +186,8 @@ export function useJarvisLive({
   const screenStreamRef = useRef<MediaStream | null>(null);
   const captureVideoRef = useRef<HTMLVideoElement | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastFrameLumaRef = useRef<Uint8Array | null>(null);
   const frameTimerRef = useRef<number | null>(null);
   const lastFrameSentAtRef = useRef(0);
 
@@ -207,6 +217,10 @@ export function useJarvisLive({
   wakeEnabledRef.current = wakeWordEnabled;
   const liveVoiceSupportedRef = useRef(liveVoiceSupported);
   liveVoiceSupportedRef.current = liveVoiceSupported;
+  const geminiStatusRef = useRef(geminiStatus);
+  geminiStatusRef.current = geminiStatus;
+  const onGeminiKeyRequiredRef = useRef(onGeminiKeyRequired);
+  onGeminiKeyRequiredRef.current = onGeminiKeyRequired;
   const getContextRef = useRef(getWorkspaceContext);
   getContextRef.current = getWorkspaceContext;
   const onActionRef = useRef(onAction);
@@ -258,6 +272,9 @@ export function useJarvisLive({
     }
 
     captureCanvasRef.current = null;
+    diffCanvasRef.current = null;
+    lastFrameLumaRef.current = null;
+    lastFrameSentAtRef.current = 0;
 
     if (screenStreamRef.current) {
       for (const track of screenStreamRef.current.getTracks()) {
@@ -449,6 +466,35 @@ export function useJarvisLive({
       return;
     }
 
+    // Fast 32x18 grayscale frame-diff check before expensive 1280px JPEG encode & WS send
+    const DIFF_W = 32;
+    const DIFF_H = 18;
+    if (!diffCanvasRef.current) {
+      diffCanvasRef.current = document.createElement('canvas');
+      diffCanvasRef.current.width = DIFF_W;
+      diffCanvasRef.current.height = DIFF_H;
+    }
+    const diffCtx = diffCanvasRef.current.getContext('2d', { willReadFrequently: true });
+    let nextLuma: Uint8Array | null = null;
+    if (diffCtx) {
+      diffCtx.drawImage(video, 0, 0, DIFF_W, DIFF_H);
+      const pixels = diffCtx.getImageData(0, 0, DIFF_W, DIFF_H).data;
+      nextLuma = new Uint8Array(DIFF_W * DIFF_H);
+      for (let i = 0, p = 0; i < nextLuma.length; i++, p += 4) {
+        nextLuma[i] = (pixels[p] * 77 + pixels[p + 1] * 150 + pixels[p + 2] * 29) >> 8;
+      }
+      const prevLuma = lastFrameLumaRef.current;
+      if (prevLuma && now - lastFrameSentAtRef.current < 5000) {
+        let diffSum = 0;
+        for (let i = 0; i < nextLuma.length; i++) {
+          diffSum += Math.abs(nextLuma[i] - prevLuma[i]);
+        }
+        if (diffSum / nextLuma.length < 2.2) {
+          return; // Screen is unchanged — skip JPEG encoding & network frame
+        }
+      }
+    }
+
     if (!captureCanvasRef.current) {
       captureCanvasRef.current = document.createElement('canvas');
     }
@@ -471,6 +517,7 @@ export function useJarvisLive({
     const base64 = dataUrl.split(',')[1];
     if (!base64) return;
 
+    lastFrameLumaRef.current = nextLuma;
     lastFrameSentAtRef.current = now;
     wsRef.current.send(JSON.stringify({ type: 'video', data: base64 }));
   }, []);
@@ -725,6 +772,7 @@ export function useJarvisLive({
                 headers: { 'Content-Type': 'application/json' },
                 signal: ctrl.signal,
                 body: JSON.stringify({
+                  source: 'voice',
                   message: spoken,
                   history: universalHistoryRef.current,
                   workspaceContext: getContextRef.current(),
@@ -813,6 +861,7 @@ export function useJarvisLive({
               headers: { 'Content-Type': 'application/json' },
               signal: ctrl.signal,
               body: JSON.stringify({
+                source: 'voice',
                 message: `The user${firstName ? ` (${firstName})` : ''} just woke you up by calling your name. Stay strictly in character as ${personaName} and reply with a single crisp greeting sentence in your configured language.`,
                 history: [],
                 workspaceContext: getContextRef.current(),
@@ -881,7 +930,13 @@ export function useJarvisLive({
       setStatusSynced('connecting');
 
       if (!liveVoiceSupportedRef.current) {
-        await startUniversalLiveSession(greetOnStart && !watchScreen);
+        setStatusSynced('idle');
+        const message =
+          geminiStatusRef.current === 'rate-limited'
+            ? 'Live Voice quota exceeded for your Gemini API key. Try again later or update your key in API Keys & Providers.'
+            : 'Live Voice requires a Gemini API key. Open API Keys & Providers to add your own Gemini key.';
+        onErrorRef.current(message);
+        onGeminiKeyRequiredRef.current?.();
         return;
       }
 
@@ -935,6 +990,8 @@ export function useJarvisLive({
             mistake?: LiveMistakePayload;
             sources?: SearchCitation[];
             groundedAt?: string;
+            searchProvider?: string | null;
+            code?: string;
             error?: string;
           };
 
@@ -995,6 +1052,7 @@ export function useJarvisLive({
             onSearchSourcesRef.current?.({
               sources: Array.isArray(msg.sources) ? msg.sources : [],
               groundedAt: typeof msg.groundedAt === 'string' ? msg.groundedAt : undefined,
+              searchProvider: typeof msg.searchProvider === 'string' ? msg.searchProvider : null,
             });
           } else if (msg.type === 'action' && msg.name) {
             onActionRef.current({ name: msg.name, args: msg.args ?? {} });
@@ -1026,6 +1084,9 @@ export function useJarvisLive({
               farewellTimerRef.current = window.setTimeout(finishShutdown, 2400);
             }
           } else if (msg.type === 'error') {
+            if (msg.code === 'GEMINI_KEY_REQUIRED' || msg.code === 'GEMINI_QUOTA_EXCEEDED') {
+              onGeminiKeyRequiredRef.current?.();
+            }
             onErrorRef.current(msg.error || 'Gemini Live connection failed.');
             if (!preserveScreen) {
               stopLiveSession(false);
@@ -1109,7 +1170,7 @@ export function useJarvisLive({
 
       if (!liveVoiceSupportedRef.current) {
         onErrorRef.current(
-          'Screen preview active. Live 1 FPS video watching requires GEMINI_API_KEY; upload or paste a screenshot in Document Guard to scan with your active AI.'
+          'Screen preview active. Live Voice and 1 FPS screen-watching require a Gemini API key; upload or paste a screenshot in Document Guard to scan with your active text provider.'
         );
         return;
       }

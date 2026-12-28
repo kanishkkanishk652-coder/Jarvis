@@ -2,12 +2,14 @@ import { INITIAL_VOICE_CONFIG } from '../data/initialWorkspace';
 import type {
   BuiltWebsite,
   ChatMessage,
+  MediaAsset,
   SavedWorkflow,
   TaskItem,
   UserMemory,
   VoiceGestureConfig,
   WorkItem,
 } from '../types/jarvis';
+import { normalizeLegacyWorkItem, sanitizeMediaAsset } from './socialFoundation';
 
 export interface AppUser {
   uid: string;
@@ -28,6 +30,7 @@ export interface LocalDevWorkspaceState {
   websites: BuiltWebsite[];
   memories: UserMemory[];
   workflows: SavedWorkflow[];
+  mediaAssets?: MediaAsset[];
 }
 
 const LOCAL_DEV_STORAGE_KEY = 'jarvis_offline_local_workspace_v1';
@@ -58,6 +61,7 @@ export function loadLocalDevWorkspace(): LocalDevWorkspaceState {
     websites: [],
     memories: [],
     workflows: [],
+    mediaAssets: [],
   };
 
   if (typeof window === 'undefined') return fallback;
@@ -88,10 +92,26 @@ export function loadLocalDevWorkspace(): LocalDevWorkspaceState {
         : INITIAL_VOICE_CONFIG,
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-      workItems: Array.isArray(parsed.workItems) ? parsed.workItems : [],
+      workItems: Array.isArray(parsed.workItems)
+        ? (parsed.workItems as unknown[])
+            .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
+            .map((entry, idx) =>
+              normalizeLegacyWorkItem(
+                typeof entry.id === 'string' && entry.id.trim()
+                  ? entry.id.trim()
+                  : `local-work-${idx}`,
+                entry
+              )
+            )
+        : [],
       websites: Array.isArray(parsed.websites) ? parsed.websites : [],
       memories: Array.isArray(parsed.memories) ? parsed.memories : [],
       workflows: Array.isArray(parsed.workflows) ? parsed.workflows : [],
+      mediaAssets: Array.isArray(parsed.mediaAssets)
+        ? (parsed.mediaAssets as unknown[])
+            .map((entry) => sanitizeMediaAsset(entry))
+            .filter((a): a is MediaAsset => Boolean(a))
+        : [],
     };
   } catch {
     return fallback;

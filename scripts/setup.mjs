@@ -6,11 +6,11 @@ import { stdin as input, stdout as output } from 'node:process';
 const ENV_PATH = path.resolve(process.cwd(), '.env');
 
 const PROVIDERS = [
-  { id: 'gemini', label: 'Google Gemini (Recommended — enables Gemini Live audio/screen)', envKey: 'GEMINI_API_KEY', defaultModel: 'gemini-4-hydrogen' },
+  { id: 'gemini', label: 'Google Gemini (Required for Live Voice + chat & Google Search)', envKey: 'GEMINI_API_KEY', defaultModel: 'gemini-4-hydrogen' },
+  { id: 'openrouter', label: 'OpenRouter (Multi-model router — use openrouter/free or active IDs)', envKey: 'OPENROUTER_API_KEY', defaultModel: 'openrouter/free' },
+  { id: 'groq', label: 'Groq (Ultra-fast Llama models)', envKey: 'GROQ_API_KEY', defaultModel: 'llama-3.3-70b-versatile' },
   { id: 'openai', label: 'OpenAI (GPT-4o / GPT-4o-mini)', envKey: 'OPENAI_API_KEY', defaultModel: 'gpt-4o-mini' },
   { id: 'anthropic', label: 'Anthropic Claude', envKey: 'ANTHROPIC_API_KEY', defaultModel: 'claude-sonnet-4-20250514' },
-  { id: 'openrouter', label: 'OpenRouter (Multi-model API)', envKey: 'OPENROUTER_API_KEY', defaultModel: 'google/gemini-2.5-flash' },
-  { id: 'groq', label: 'Groq (Ultra-fast Llama / Mixtral)', envKey: 'GROQ_API_KEY', defaultModel: 'llama-3.3-70b-versatile' },
   { id: 'ollama', label: 'Local Ollama (No API key needed)', envKey: 'AI_BASE_URL', defaultModel: 'llama3.2', defaultBaseUrl: 'http://localhost:11434/v1' },
   { id: 'custom', label: 'Custom OpenAI-Compatible Endpoint', envKey: 'OPENAI_API_KEY', defaultModel: 'gpt-4o-mini' },
 ];
@@ -35,8 +35,10 @@ function parseExistingEnv(raw) {
 async function main() {
   const rl = readline.createInterface({ input, output });
   try {
-    console.log('\n=== J.A.R.V.I.S. Local Computer Setup ===\n');
-    console.log('Choose your AI provider:');
+    console.log('\n=== J.A.R.V.I.S. Local BYOK Setup ===\n');
+    console.log('Note: Live Voice (real-time audio & screen-watch) strictly requires a Gemini API key.');
+    console.log('Text chat and live web search can use Gemini or your own keys from OpenRouter, Groq, OpenAI, Anthropic, Tavily, or Serper.\n');
+    console.log('Choose your primary text/chat AI provider:');
     PROVIDERS.forEach((p, idx) => {
       console.log(`  ${idx + 1}. ${p.label}`);
     });
@@ -80,6 +82,19 @@ async function main() {
       }
     }
 
+    if (chosen.id !== 'gemini' && !envMap.get('GEMINI_API_KEY')) {
+      const geminiOpt = (await rl.question('\nOptional GEMINI_API_KEY for Live Voice & Google Search grounding (Enter to skip): ')).trim();
+      if (geminiOpt) {
+        envMap.set('GEMINI_API_KEY', geminiOpt);
+      }
+    }
+
+    const tavilyOpt = (await rl.question('Optional TAVILY_API_KEY for fallback live web search (Enter to skip): ')).trim();
+    if (tavilyOpt) envMap.set('TAVILY_API_KEY', tavilyOpt);
+
+    const serperOpt = (await rl.question('Optional SERPER_API_KEY for fallback live web search (Enter to skip): ')).trim();
+    if (serperOpt) envMap.set('SERPER_API_KEY', serperOpt);
+
     if (!envMap.has('APP_URL')) {
       envMap.set('APP_URL', 'http://localhost:3000');
     }
@@ -88,9 +103,10 @@ async function main() {
     for (const [k, v] of envMap.entries()) {
       lines.push(`${k}="${v.replace(/"/g, '\\"')}"`);
     }
-    fs.writeFileSync(ENV_PATH, `${lines.join('\n')}\n`, 'utf8');
+    fs.writeFileSync(ENV_PATH, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
 
-    console.log('\nSaved configuration to .env successfully.');
+    console.log('\nSaved configuration to .env successfully (owner-only permissions).');
+    console.log('You can also manage, test, and switch API keys inside the app under "API Keys & Providers".');
     console.log('Start J.A.R.V.I.S. anytime with: npm run dev');
     console.log('Then open http://localhost:3000 (and click "Install App" to pin it as a computer app).\n');
   } finally {
