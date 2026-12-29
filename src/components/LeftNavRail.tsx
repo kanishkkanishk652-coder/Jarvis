@@ -50,7 +50,7 @@ export const LeftNavRail = memo(function LeftNavRail({
     .join('') || 'U';
 
   return (
-    <aside className="min-h-screen w-20 lg:w-52 shrink-0 bg-surface-container-lowest border-r border-outline-variant flex flex-col justify-between p-4">
+    <aside className="min-h-screen w-16 sm:w-20 lg:w-52 shrink-0 bg-surface-container-lowest border-r border-outline-variant flex flex-col justify-between p-2.5 sm:p-4">
       <div className="flex flex-col gap-8">
         {/* Brand Emblem */}
         <div className="flex items-center gap-2 px-1 pt-1">

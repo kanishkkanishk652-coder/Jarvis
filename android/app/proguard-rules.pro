@@ -1,0 +1,3 @@
+-keep class com.jarvis.commandcenter.data.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

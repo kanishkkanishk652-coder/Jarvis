@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.JarvisCommandCenter" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/smoked_bronze_bg</item>
+        <item name="android:statusBarColor">@color/smoked_bronze_bg</item>
+        <item name="android:navigationBarColor">@color/smoked_bronze_surface</item>
+    </style>
+</resources>

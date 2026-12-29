@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getWebAuthHeaders } from './firebase';
 import {
   getPersonaOption,
   pickBrowserSpeechVoice,
@@ -596,9 +597,11 @@ export function useJarvisLive({
     if (!cleanText || !universalLoopActiveRef.current) return;
 
     try {
+      const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/jarvis/tts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
           text: cleanText,
           persona: personaRef.current,
@@ -767,9 +770,11 @@ export function useJarvisLive({
             universalAbortRef.current = ctrl;
 
             try {
+              const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
               const res = await fetch('/api/jarvis/chat', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                headers,
                 signal: ctrl.signal,
                 body: JSON.stringify({
                   source: 'voice',
@@ -856,9 +861,11 @@ export function useJarvisLive({
           try {
             const firstName = userNameRef.current?.trim().split(/\s+/)[0] || '';
             const personaName = getPersonaOption(personaRef.current).name;
+            const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
             const res = await fetch('/api/jarvis/chat', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              headers,
               signal: ctrl.signal,
               body: JSON.stringify({
                 source: 'voice',

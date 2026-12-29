@@ -50,6 +50,7 @@ import {
 import {
   clearAccessToken,
   db,
+  getWebAuthHeaders,
   googleSignIn,
   googleSignInRedirect,
   handleFirestoreError,
@@ -1317,9 +1318,11 @@ export default function App() {
       stopSpeaking();
       setSpeakingMessageId(msg.id);
       try {
+        const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
         const res = await fetch('/api/jarvis/tts', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers,
           body: JSON.stringify({
             text: msg.text,
             persona: voiceConfigRef.current.persona,
@@ -2835,8 +2838,14 @@ export default function App() {
   }, []);
 
   const refreshUnifiedTasks = useCallback(async () => {
+    if (needsAuth || userRef.current?.isLocalDev) return;
     try {
-      const res = await fetch('/api/jarvis/tasks', { cache: 'no-store' });
+      const headers = await getWebAuthHeaders();
+      const res = await fetch('/api/jarvis/tasks', {
+        cache: 'no-store',
+        credentials: 'include',
+        headers,
+      });
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data?.tasks)) {
@@ -2852,19 +2861,22 @@ export default function App() {
     } catch {
       // Ignore transient offline polls
     }
-  }, [interruptedNoticeDismissed]);
+  }, [interruptedNoticeDismissed, needsAuth]);
 
   useEffect(() => {
-    void refreshUnifiedTasks();
-  }, [refreshUnifiedTasks]);
+    if (!needsAuth && !user?.isLocalDev) {
+      void refreshUnifiedTasks();
+    }
+  }, [refreshUnifiedTasks, needsAuth, user?.uid, user?.isLocalDev]);
 
   useEffect(() => {
+    if (needsAuth || user?.isLocalDev) return;
     const intervalMs = unifiedTasks.length > 0 ? 4000 : 25000;
     const timer = window.setInterval(() => {
       if (!document.hidden) void refreshUnifiedTasks();
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [unifiedTasks.length, refreshUnifiedTasks]);
+  }, [unifiedTasks.length, refreshUnifiedTasks, needsAuth, user?.isLocalDev]);
 
   const handleBridgeConnectionChange = useCallback((connected: boolean) => {
     bridgeConnectedRef.current = connected;
@@ -2874,23 +2886,27 @@ export default function App() {
     (ev: DesktopTaskLifecycleEvent) => {
       const targetId = ev.taskId || activeDesktopTaskIdRef.current;
       if (ev.type === 'started') {
-        void fetch('/api/jarvis/tasks', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: ev.name || 'Desktop Hands task',
-            module: 'desktop-hands',
-            capabilityId: 'desktop.dispatch_goal',
-            state: 'running',
-            stage: ev.stage,
-            progressPct: ev.progressPct ?? 12,
-            cancellable: true,
-            idempotent: false,
-            requiresExternalAck: true,
-            externalRefId: ev.externalRefId,
-            source: 'ui',
-          }),
-        })
+        void getWebAuthHeaders({ 'Content-Type': 'application/json' })
+          .then((headers) =>
+            fetch('/api/jarvis/tasks', {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+              body: JSON.stringify({
+                name: ev.name || 'Desktop Hands task',
+                module: 'desktop-hands',
+                capabilityId: 'desktop.dispatch_goal',
+                state: 'running',
+                stage: ev.stage,
+                progressPct: ev.progressPct ?? 12,
+                cancellable: true,
+                idempotent: false,
+                requiresExternalAck: true,
+                externalRefId: ev.externalRefId,
+                source: 'ui',
+              }),
+            })
+          )
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => {
             if (d?.task?.id) {
@@ -2904,42 +2920,59 @@ export default function App() {
       if (!targetId) return;
 
       if (ev.type === 'progress' || ev.type === 'waiting_for_approval') {
-        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/progress`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            state: ev.type === 'waiting_for_approval' ? 'waiting_for_approval' : 'running',
-            stage: ev.stage,
-            progressPct: ev.progressPct,
-            externalRefId: ev.externalRefId,
-            approvalPrompt: ev.approvalPrompt ?? null,
-          }),
-        })
+        void getWebAuthHeaders({ 'Content-Type': 'application/json' })
+          .then((headers) =>
+            fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/progress`, {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+              body: JSON.stringify({
+                state: ev.type === 'waiting_for_approval' ? 'waiting_for_approval' : 'running',
+                stage: ev.stage,
+                progressPct: ev.progressPct,
+                externalRefId: ev.externalRefId,
+                approvalPrompt: ev.approvalPrompt ?? null,
+              }),
+            })
+          )
           .then(() => refreshUnifiedTasks())
           .catch(() => {});
       } else if (ev.type === 'paused') {
-        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/pause`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason: ev.stage }),
-        })
+        void getWebAuthHeaders({ 'Content-Type': 'application/json' })
+          .then((headers) =>
+            fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/pause`, {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+              body: JSON.stringify({ reason: ev.stage }),
+            })
+          )
           .then(() => refreshUnifiedTasks())
           .catch(() => {});
       } else if (ev.type === 'resumed') {
-        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/resume`, {
-          method: 'POST',
-        })
+        void getWebAuthHeaders()
+          .then((headers) =>
+            fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/resume`, {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+            })
+          )
           .then(() => refreshUnifiedTasks())
           .catch(() => {});
       } else if (ev.type === 'cancelled') {
-        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/confirm-state`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            state: 'cancelled',
-            message: ev.message || 'Cancellation confirmed.',
-          }),
-        })
+        void getWebAuthHeaders({ 'Content-Type': 'application/json' })
+          .then((headers) =>
+            fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/confirm-state`, {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+              body: JSON.stringify({
+                state: 'cancelled',
+                message: ev.message || 'Cancellation confirmed.',
+              }),
+            })
+          )
           .then(() => {
             if (activeDesktopTaskIdRef.current === targetId) {
               activeDesktopTaskIdRef.current = null;
@@ -2948,25 +2981,33 @@ export default function App() {
           })
           .catch(() => {});
       } else if (ev.type === 'cancel_failed') {
-        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/progress`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            stage: ev.stage || 'Cancellation could not be confirmed by bridge',
-          }),
-        })
+        void getWebAuthHeaders({ 'Content-Type': 'application/json' })
+          .then((headers) =>
+            fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/progress`, {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+              body: JSON.stringify({
+                stage: ev.stage || 'Cancellation could not be confirmed by bridge',
+              }),
+            })
+          )
           .then(() => refreshUnifiedTasks())
           .catch(() => {});
       } else if (ev.type === 'completed' || ev.type === 'failed' || ev.type === 'timed_out') {
-        void fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/confirm-state`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            state: ev.type,
-            message: ev.message || ev.stage,
-            quarantined: ev.quarantined,
-          }),
-        })
+        void getWebAuthHeaders({ 'Content-Type': 'application/json' })
+          .then((headers) =>
+            fetch(`/api/jarvis/tasks/${encodeURIComponent(targetId)}/confirm-state`, {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+              body: JSON.stringify({
+                state: ev.type,
+                message: ev.message || ev.stage,
+                quarantined: ev.quarantined,
+              }),
+            })
+          )
           .then(() => {
             if (activeDesktopTaskIdRef.current === targetId) {
               activeDesktopTaskIdRef.current = null;
@@ -2983,9 +3024,11 @@ export default function App() {
     async (task: JarvisTaskRecord) => {
       setBusyTaskIds((prev) => new Set(prev).add(task.id));
       try {
+        const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
         await fetch(`/api/jarvis/tasks/${encodeURIComponent(task.id)}/cancel`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers,
           body: JSON.stringify({ reason: 'Cancelled from task status bar.' }),
         });
         if (task.module === 'desktop-hands') {
@@ -3013,9 +3056,11 @@ export default function App() {
     async (task: JarvisTaskRecord) => {
       setBusyTaskIds((prev) => new Set(prev).add(task.id));
       try {
+        const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
         await fetch(`/api/jarvis/tasks/${encodeURIComponent(task.id)}/pause`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers,
           body: JSON.stringify({ reason: 'Paused from task status bar.' }),
         });
         if (task.module === 'desktop-hands') {
@@ -3042,8 +3087,11 @@ export default function App() {
     async (task: JarvisTaskRecord) => {
       setBusyTaskIds((prev) => new Set(prev).add(task.id));
       try {
+        const headers = await getWebAuthHeaders();
         await fetch(`/api/jarvis/tasks/${encodeURIComponent(task.id)}/resume`, {
           method: 'POST',
+          credentials: 'include',
+          headers,
         });
         if (task.module === 'desktop-hands') {
           setDesktopControlSignal({
@@ -3072,9 +3120,11 @@ export default function App() {
       nonce: Date.now() + Math.random(),
     });
     try {
+      const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/jarvis/tasks/cancel-all', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
           reason: 'Stop all tasks requested from task status bar.',
           bridgeConnected: bridgeConnectedRef.current,
@@ -3519,9 +3569,11 @@ export default function App() {
     const chatTimer = window.setTimeout(() => chatCtrl.abort(), 45_000);
 
     try {
+      const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/jarvis/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         signal: chatCtrl.signal,
         body: JSON.stringify({
           message: trimmed,
@@ -3664,9 +3716,11 @@ export default function App() {
     const draftCtrl = new AbortController();
     const draftTimer = window.setTimeout(() => draftCtrl.abort(), 30_000);
     try {
+      const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/jarvis/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         signal: draftCtrl.signal,
         body: JSON.stringify({
           message: `Write only the body text for a concise, polite email reply to ${comm.sender} (${comm.senderEmail || 'unknown email'}) regarding "${comm.subject || comm.message}". Do not include Subject: or explanations.`,
@@ -3894,7 +3948,7 @@ export default function App() {
           onStopAll={handleTaskBarStopAll}
         />
 
-        <main className="flex-1 p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <main className="flex-1 p-3 sm:p-6 grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-6 items-start">
           <DesktopHandsPanel
             assistantName={activePersona.name}
             voiceConfig={voiceConfig}

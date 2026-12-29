@@ -1052,8 +1052,15 @@ export async function resolveStudioOwner(
   createCookie = false
 ): Promise<{ ownerId: string; authRejected?: boolean }> {
   const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const uid = await verifyStudioFirebaseBearer(authHeader.slice(7).trim());
+  if (typeof authHeader === 'string' && authHeader.trim().length > 0) {
+    if (!authHeader.startsWith('Bearer ')) {
+      return { ownerId: '', authRejected: true };
+    }
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      return { ownerId: '', authRejected: true };
+    }
+    const uid = await verifyStudioFirebaseBearer(token);
     if (!uid) return { ownerId: '', authRejected: true };
     const fbOwner = `fb:${uid}`;
     if (res) {

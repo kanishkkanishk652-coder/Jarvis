@@ -246,7 +246,19 @@ export interface GenerateRequest {
   jsonSchema?: Record<string, unknown>;
   jsonMode?: boolean;
   origin?: string;
+  signal?: AbortSignal;
   rawGeminiSteps?: Array<Record<string, unknown>>;
+}
+
+function linkAbortSignal(external: AbortSignal | undefined, internal: AbortController): () => void {
+  if (!external) return () => {};
+  if (external.aborted) {
+    internal.abort(external.reason);
+    return () => {};
+  }
+  const onAbort = () => internal.abort(external.reason);
+  external.addEventListener('abort', onAbort, { once: true });
+  return () => external.removeEventListener('abort', onAbort);
 }
 
 export interface GenerateResponse {
@@ -1159,6 +1171,7 @@ export class OpenAiCompatibleAdapter extends BaseAdapter {
   async *streamResponse(req: GenerateRequest): AsyncGenerator<StreamChunk, GenerateResponse, void> {
     const timeoutMs = req.timeoutMs ?? 25_000;
     const controller = new AbortController();
+    const unlinkSignal = linkAbortSignal(req.signal, controller);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const startedAt = Date.now();
     const promptEst = `${req.system ?? ''}\n${req.messages.map((m) => m.content).join('\n')}`;
@@ -1276,6 +1289,19 @@ export class OpenAiCompatibleAdapter extends BaseAdapter {
       yield { type: 'done', response: finalResp };
       return finalResp;
     } catch (err) {
+      if (req.signal?.aborted) {
+        return {
+          text: '',
+          toolCalls: [],
+          finishReason: 'aborted',
+          provider: this.provider,
+          requestedModel: this.model,
+          returnedModel: this.model,
+          latencyMs: Date.now() - startedAt,
+          usage: { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, usageSource: 'estimated' },
+          warnings: [],
+        };
+      }
       if (err instanceof AiProviderError) throw err;
       if (err instanceof Error && err.name === 'AbortError') {
         throw classifyHttpError({
@@ -1294,6 +1320,7 @@ export class OpenAiCompatibleAdapter extends BaseAdapter {
         message: `Stream error on ${this.provider}: ${redactSecrets(err instanceof Error ? err.message : 'failed')}`,
       });
     } finally {
+      unlinkSignal();
       clearTimeout(timer);
     }
   }
@@ -1481,6 +1508,7 @@ export class AnthropicAdapter extends BaseAdapter {
   async *streamResponse(req: GenerateRequest): AsyncGenerator<StreamChunk, GenerateResponse, void> {
     const timeoutMs = req.timeoutMs ?? 25_000;
     const controller = new AbortController();
+    const unlinkSignal = linkAbortSignal(req.signal, controller);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const startedAt = Date.now();
     const promptEst = `${req.system ?? ''}\n${req.messages.map((m) => m.content).join('\n')}`;
@@ -1551,7 +1579,23 @@ export class AnthropicAdapter extends BaseAdapter {
       this.lastUsage = usage;
       yield { type: 'done', response: finalResp };
       return finalResp;
+    } catch (err) {
+      if (req.signal?.aborted) {
+        return {
+          text: '',
+          toolCalls: [],
+          finishReason: 'aborted',
+          provider: 'anthropic',
+          requestedModel: this.model,
+          returnedModel: this.model,
+          latencyMs: Date.now() - startedAt,
+          usage: { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, usageSource: 'estimated' },
+          warnings: [],
+        };
+      }
+      throw err;
     } finally {
+      unlinkSignal();
       clearTimeout(timer);
     }
   }
@@ -1721,19 +1765,35 @@ export class GeminiAdapter extends BaseAdapter {
     const thinking = this.normalizeThinking(req.thinkingLevel);
 
     try {
-      const stream = await this.client.interactions.create({
-        model: this.model,
-        input: this.buildInput(req) as Parameters<typeof this.client.interactions.create>[0]['input'],
-        ...(req.system ? { system_instruction: req.system } : {}),
-        ...(thinking ? { generation_config: { thinking_level: thinking } } : {}),
-        stream: true,
-        store: false,
-      });
+      const stream = await this.client.interactions.create(
+        {
+          model: this.model,
+          input: this.buildInput(req) as Parameters<typeof this.client.interactions.create>[0]['input'],
+          ...(req.system ? { system_instruction: req.system } : {}),
+          ...(thinking ? { generation_config: { thinking_level: thinking } } : {}),
+          stream: true,
+          store: false,
+        },
+        req.signal ? { signal: req.signal } : undefined
+      );
 
       let fullText = '';
       let ttftMs: number | undefined;
       let rawUsage: Record<string, unknown> | undefined;
       for await (const event of stream) {
+        if (req.signal?.aborted) {
+          return {
+            text: '',
+            toolCalls: [],
+            finishReason: 'aborted',
+            provider: 'gemini',
+            requestedModel: this.model,
+            returnedModel: this.model,
+            latencyMs: Date.now() - startedAt,
+            usage: { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, usageSource: 'estimated' },
+            warnings: [],
+          };
+        }
         if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
           if (ttftMs === undefined) ttftMs = Date.now() - startedAt;
           fullText += event.delta.text;
@@ -1771,6 +1831,19 @@ export class GeminiAdapter extends BaseAdapter {
       yield { type: 'done', response: finalResp };
       return finalResp;
     } catch (err) {
+      if (req.signal?.aborted) {
+        return {
+          text: '',
+          toolCalls: [],
+          finishReason: 'aborted',
+          provider: 'gemini',
+          requestedModel: this.model,
+          returnedModel: this.model,
+          latencyMs: Date.now() - startedAt,
+          usage: { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, usageSource: 'estimated' },
+          warnings: [],
+        };
+      }
       throw this.mapGeminiError(err);
     }
   }

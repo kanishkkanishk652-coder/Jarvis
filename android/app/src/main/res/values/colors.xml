@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="smoked_bronze_bg">#FF141312</color>
+    <color name="smoked_bronze_surface">#FF1D1B1A</color>
+    <color name="smoked_bronze_gold">#FFFFD165</color>
+    <color name="smoked_bronze_teal">#FF4FDBC8</color>
+</resources>

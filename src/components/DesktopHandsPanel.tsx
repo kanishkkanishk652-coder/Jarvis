@@ -79,6 +79,7 @@ import {
 import { DesktopHandsSkillsLibrary } from './DesktopHandsSkillsLibrary';
 import { BrowserCdpSection } from './BrowserCdpSection';
 import { PerceptionStatusStrip } from './PerceptionStatusStrip';
+import { CloudDevicesBar } from './CloudDevicesBar';
 
 interface IncomingDesktopTask {
   goal: string;
@@ -3780,6 +3781,8 @@ export function DesktopHandsPanel({
           </button>
         </div>
       </div>
+
+      <CloudDevicesBar />
 
       {!collapsed && mode === 'record' && (
         <DesktopHandsRecordView

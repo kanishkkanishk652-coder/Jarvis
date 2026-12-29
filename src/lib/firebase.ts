@@ -38,6 +38,22 @@ function createFirestoreInstance() {
 }
 export const db = createFirestoreInstance();
 export const auth = getAuth(app);
+
+export async function getWebAuthHeaders(
+  extra: Record<string, string> = {}
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...extra };
+  const user = auth?.currentUser;
+  if (user) {
+    try {
+      const token = await user.getIdToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch {
+      // Fall back to existing same-origin HttpOnly session cookie if offline.
+    }
+  }
+  return headers;
+}
 const storageBucket = (firebaseConfig as { storageBucket?: string }).storageBucket;
 export const configuredStorageBucket = storageBucket || null;
 export const storage = storageBucket
