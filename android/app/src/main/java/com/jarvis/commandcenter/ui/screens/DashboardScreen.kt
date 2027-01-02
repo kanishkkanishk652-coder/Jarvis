@@ -49,30 +49,30 @@ fun DashboardScreen(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceCard),
                 border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(20.dp)) {
                     Text(
-                        text = "Welcome back, ${state.user?.displayName ?: "Operator"}",
+                        text = "Hi, ${state.user?.displayName ?: "there"}",
                         style = MaterialTheme.typography.headlineSmall
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = state.user?.email.orEmpty(),
+                        text = "Android · ${state.user?.email.orEmpty()}",
                         style = MaterialTheme.typography.labelMedium,
                         color = JarvisColors.TextMuted
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Intelligence: ${state.intelligence.activeProvider} (${state.intelligence.activeModel})",
+                        text = "Active model: ${state.intelligence.activeProvider} · ${state.intelligence.activeModel}",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = JarvisColors.SecondaryTeal
+                        color = JarvisColors.PrimaryGold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Session requests: ${state.intelligence.totalRequests} · Est. tokens saved: ${state.intelligence.estimatedTokensSaved}",
+                        text = "${state.intelligence.totalRequests} requests · ~${state.intelligence.estimatedTokensSaved} tokens saved",
                         style = MaterialTheme.typography.labelMedium,
                         color = JarvisColors.TextMuted
                     )

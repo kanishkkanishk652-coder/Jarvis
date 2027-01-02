@@ -32,6 +32,7 @@ import {
 } from './components/FirstRunWizard';
 import { SystemSetupModal } from './components/SystemSetupModal';
 import { createTauriNativeAdapter } from './lib/tauriNativeAdapter';
+import { applyDocumentPlatform, detectAppPlatform } from './lib/appPlatform';
 import { TaskManagerCard } from './components/TaskManagerCard';
 import { TaskShortcutsCard } from './components/TaskShortcutsCard';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
@@ -223,6 +224,12 @@ function getVoicePreviewLine(config: VoiceGestureConfig): string {
 }
 
 export default function App() {
+  const [appPlatform] = useState(() => detectAppPlatform());
+
+  useEffect(() => {
+    applyDocumentPlatform(appPlatform);
+  }, [appPlatform]);
+
   // Auth & Token State
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [needsAuth, setNeedsAuth] = useState(true);
@@ -4397,6 +4404,7 @@ export default function App() {
           isSigningIn={isLoggingIn}
           notice={authNotice}
           popupBlocked={popupBlocked}
+          platform={appPlatform}
         />
         <FirstRunWizard
           open={firstRunOpen}
@@ -4431,6 +4439,7 @@ export default function App() {
           setMemoryDrawerOpen(true);
         }}
         onSignOut={handleSignOut}
+        platform={appPlatform}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -4450,6 +4459,7 @@ export default function App() {
             setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
           }
           onSelectNotification={handleSelectNotification}
+          platform={appPlatform}
         />
 
         <UnifiedTaskStatusBar
@@ -4929,6 +4939,7 @@ export default function App() {
         onSelectSection={handleSelectSection}
         onOpenMore={() => setMobileMenuOpen(true)}
         unreadNotificationsCount={unreadNotificationsCount}
+        platform={appPlatform}
       />
 
       <MobileNavDrawer

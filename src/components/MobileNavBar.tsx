@@ -12,6 +12,7 @@ interface MobileBottomNavProps {
   onSelectSection: (section: NavSection) => void;
   onOpenMore: () => void;
   unreadNotificationsCount: number;
+  platform?: 'web' | 'windows' | 'android';
 }
 
 export const MobileBottomNav = memo(function MobileBottomNav({
@@ -19,14 +20,18 @@ export const MobileBottomNav = memo(function MobileBottomNav({
   onSelectSection,
   onOpenMore,
   unreadNotificationsCount,
+  platform = 'web',
 }: MobileBottomNavProps) {
+  const isAndroid = platform === 'android';
   const primaryItems = JARVIS_NAV_ITEMS.filter((item) => item.primaryMobile);
   const secondaryActive = primaryItems.every((item) => item.id !== activeSection);
 
   return (
     <nav
       aria-label="Mobile navigation"
-      className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 border-t border-outline-variant jarvis-glass grid grid-cols-5 px-1 pb-[env(safe-area-inset-bottom)]"
+      className={`lg:hidden fixed bottom-0 inset-x-0 z-30 ${
+        isAndroid ? 'h-[68px]' : 'h-16'
+      } border-t border-outline-variant jarvis-glass grid grid-cols-5 px-1 pb-[env(safe-area-inset-bottom)]`}
     >
       {primaryItems.map((item) => {
         const Icon = item.icon;

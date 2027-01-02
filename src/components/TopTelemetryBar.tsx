@@ -3,6 +3,7 @@ import { Bell, Menu, Play } from 'lucide-react';
 import type { NavSection, NotificationItem } from '../types/jarvis';
 import { NAV_ITEM_BY_ID } from './navigation/navConfig';
 import { PWAInstallButton } from './PWAInstallButton';
+import type { AppPlatform } from '../lib/appPlatform';
 
 interface TopTelemetryBarProps {
   activeSection: NavSection;
@@ -18,6 +19,7 @@ interface TopTelemetryBarProps {
   notifications: NotificationItem[];
   onMarkAllRead: () => void;
   onSelectNotification: (notif: NotificationItem) => void;
+  platform?: AppPlatform;
 }
 
 const PROVIDER_SHORT: Record<string, string> = {
@@ -42,7 +44,10 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   notifications,
   onMarkAllRead,
   onSelectNotification,
+  platform = 'web',
 }: TopTelemetryBarProps) {
+  const isWindows = platform === 'windows';
+  const isAndroid = platform === 'android';
   const [notifOpen, setNotifOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -64,7 +69,11 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
     : 'Configure AI';
 
   return (
-    <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-outline-variant jarvis-glass flex items-center justify-between gap-4">
+    <header
+      className={`sticky top-0 z-30 ${
+        isWindows ? 'h-12 px-4' : isAndroid ? 'h-14 px-3.5' : 'h-14 px-4 sm:px-6'
+      } border-b border-outline-variant jarvis-glass flex items-center justify-between gap-4`}
+    >
       {/* Left Zone: Mobile menu + section breadcrumb */}
       <div className="flex items-center gap-3 min-w-0">
         <button
@@ -79,6 +88,11 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
         <h1 className="font-headline text-[16px] sm:text-[17px] font-semibold text-on-surface tracking-tight whitespace-nowrap truncate">
           {activeItem.label}
         </h1>
+        {isWindows && (
+          <span className="hidden sm:inline font-body text-[12px] text-on-surface-variant whitespace-nowrap">
+            Windows Desktop
+          </span>
+        )}
       </div>
 
       {/* Right Zone: Quiet provider status + primary action + alerts */}
@@ -96,13 +110,15 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
           {aiConfigured ? `Model: ${providerLabel}` : 'Add API Key'}
         </button>
 
-        <div className="hidden md:block">
-          <PWAInstallButton
-            variant="header"
-            compactOnMobile
-            onOpenLocalSetup={onOpenSetupModal}
-          />
-        </div>
+        {platform === 'web' && (
+          <div className="hidden md:block">
+            <PWAInstallButton
+              variant="header"
+              compactOnMobile
+              onOpenLocalSetup={onOpenSetupModal}
+            />
+          </div>
+        )}
 
         <button
           id="quick-routine-btn"

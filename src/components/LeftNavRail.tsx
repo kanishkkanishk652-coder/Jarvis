@@ -12,6 +12,7 @@ import {
   NAV_GROUPS,
   NAV_GROUP_LABELS,
 } from './navigation/navConfig';
+import type { AppPlatform } from '../lib/appPlatform';
 
 interface LeftNavRailProps {
   activeSection: NavSection;
@@ -28,6 +29,7 @@ interface LeftNavRailProps {
   unreadNotificationsCount: number;
   onOpenMemory: () => void;
   onSignOut: () => void;
+  platform?: AppPlatform;
 }
 
 export const LeftNavRail = memo(function LeftNavRail({
@@ -45,7 +47,9 @@ export const LeftNavRail = memo(function LeftNavRail({
   unreadNotificationsCount,
   onOpenMemory,
   onSignOut,
+  platform = 'web',
 }: LeftNavRailProps) {
+  const isWindows = platform === 'windows';
   const initials =
     userName
       .split(/\s+/)
@@ -58,7 +62,7 @@ export const LeftNavRail = memo(function LeftNavRail({
     <aside
       aria-label="Primary navigation"
       className={`hidden lg:flex flex-col justify-between sticky top-0 h-screen shrink-0 bg-surface-container-lowest border-r border-outline-variant transition-[width] duration-200 ease-out ${
-        collapsed ? 'w-[72px] p-2.5' : 'w-60 p-3.5'
+        collapsed ? 'w-[72px] p-2.5' : isWindows ? 'w-[228px] p-2.5' : 'w-60 p-3.5'
       }`}
     >
       {/* Top Zone: Brand & Collapse */}
@@ -140,7 +144,7 @@ export const LeftNavRail = memo(function LeftNavRail({
                       title={collapsed ? item.label : undefined}
                       className={`group relative flex items-center ${
                         collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
-                      } h-9 rounded-lg text-left transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-primary ${
+                      } ${isWindows ? 'h-8 rounded-md' : 'h-9 rounded-lg'} text-left transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-primary ${
                         isActive
                           ? 'bg-surface-container-high text-on-surface border border-outline-variant'
                           : 'text-on-surface-variant border border-transparent hover:bg-surface-container-low hover:text-on-surface'
@@ -275,7 +279,7 @@ export const LeftNavRail = memo(function LeftNavRail({
                   {userName}
                 </span>
                 <span className="font-body text-[11px] text-on-surface-variant truncate">
-                  {isLocalDev ? 'Local mode' : userEmail || 'Signed in'}
+                  {isLocalDev ? 'Local mode' : userEmail || (isWindows ? 'Windows Desktop' : 'Signed in')}
                 </span>
               </div>
             )}

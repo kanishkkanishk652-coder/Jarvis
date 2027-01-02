@@ -13,6 +13,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.jarvis.commandcenter.BuildConfig
 import com.jarvis.commandcenter.config.JarvisConfig
@@ -184,20 +185,64 @@ class AuthRepository(context: Context) : AuthTokenProvider {
         }
     }
 
-    suspend fun signInWithGoogle(activity: Activity): Result<AuthUserProfile> {
-        val firebaseAuth = auth
-            ?: return Result.failure(IllegalStateException("Firebase is not configured in this Android build. Add android/app/google-services.json first."))
-        val googleIdToken = getGoogleIdToken(activity).getOrElse { return Result.failure(it) }
+    private suspend fun signInWithGoogleWebFallback(
+        activity: Activity,
+        firebaseAuth: FirebaseAuth
+    ): Result<AuthUserProfile> {
         return try {
-            val firebaseCred = GoogleAuthProvider.getCredential(googleIdToken, null)
-            val result = firebaseAuth.signInWithCredential(firebaseCred).await()
+            val provider = OAuthProvider.newBuilder("google.com")
+                .addCustomParameter("prompt", "select_account")
+                .build()
+            val pending = firebaseAuth.pendingAuthResult
+            val result = if (pending != null) {
+                pending.await()
+            } else {
+                firebaseAuth.startActivityForSignInWithProvider(activity, provider).await()
+            }
             val profile = result.user?.toProfile()
-                ?: return Result.failure(IllegalStateException("Firebase sign-in returned no user."))
+                ?: return Result.failure(IllegalStateException("Google browser sign-in returned no user."))
             _currentUser.value = profile
             Result.success(profile)
         } catch (t: Throwable) {
-            Result.failure(t)
+            val msg = t.message.orEmpty()
+            val friendly = when {
+                msg.contains("cancelled", ignoreCase = true) || msg.contains("canceled", ignoreCase = true) ->
+                    "Google Sign-In was cancelled."
+                else ->
+                    "Google Sign-In could not complete (${t.message ?: "check Firebase Auth settings & network"}). You can also sign in with Email below."
+            }
+            Result.failure(IllegalStateException(friendly, t))
         }
+    }
+
+    suspend fun signInWithGoogle(activity: Activity): Result<AuthUserProfile> {
+        val firebaseAuth = auth
+            ?: return Result.failure(IllegalStateException("Firebase is not configured in this Android build. Ensure JARVIS_FIREBASE_API_KEY and JARVIS_FIREBASE_APP_ID are set."))
+        val googleIdTokenResult = getGoogleIdToken(activity)
+        val googleIdToken = googleIdTokenResult.getOrNull()
+        if (googleIdToken != null) {
+            return try {
+                val firebaseCred = GoogleAuthProvider.getCredential(googleIdToken, null)
+                val result = firebaseAuth.signInWithCredential(firebaseCred).await()
+                val profile = result.user?.toProfile()
+                    ?: return Result.failure(IllegalStateException("Firebase sign-in returned no user."))
+                _currentUser.value = profile
+                Result.success(profile)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+        val credErr = googleIdTokenResult.exceptionOrNull()
+        val credMsg = credErr?.message.orEmpty()
+        // If user explicitly dismissed the account picker, do not pop open a browser immediately.
+        if (credMsg.contains("cancelled", ignoreCase = true) ||
+            credMsg.contains("canceled", ignoreCase = true)
+        ) {
+            return Result.failure(IllegalStateException("Google Sign-In was cancelled."))
+        }
+        // On sideloaded debug APKs without SHA-1 registered in Firebase Console, Credential Manager
+        // throws NoCredentialException / DEVELOPER_ERROR. Fall back to Firebase browser OAuth.
+        return signInWithGoogleWebFallback(activity, firebaseAuth)
     }
 
     suspend fun signUpWithEmail(

@@ -29,7 +29,7 @@ fun propOrEnv(propKey: String, envKey: String, fallback: String = ""): String {
 val apiBaseUrl = propOrEnv(
     "jarvis.apiBaseUrl",
     "JARVIS_API_BASE_URL",
-    "https://ais-dev-m5lozbabhq4iwh6e2tf4pg-1033376688213.asia-southeast1.run.app"
+    "https://ais-pre-m5lozbabhq4iwh6e2tf4pg-1033376688213.asia-southeast1.run.app"
 )
 val firestoreDatabaseId = propOrEnv(
     "jarvis.firestoreDatabaseId",

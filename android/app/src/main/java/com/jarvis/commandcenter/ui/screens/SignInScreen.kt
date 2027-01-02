@@ -77,7 +77,7 @@ fun SignInScreen(
         ) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceCard),
                 border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
             ) {
@@ -148,18 +148,18 @@ fun SignInScreen(
                     }
 
                     Text(
-                        text = "Unified Mobile Command Client",
+                        text = "Android Mobile Companion",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Sign in with your own account to sync conversations, memory, tasks, and device control across Web, Windows, and Android.",
+                        text = "Thumb-first mobile access synced to your Web and Windows J.A.R.V.I.S. workspace.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = JarvisColors.TextMuted
                     )
 
                     if (!firebaseConfigured) {
                         Text(
-                            text = "Setup note: Add android/app/google-services.json (from your shared Firebase project) and GOOGLE_WEB_CLIENT_ID before signing in on device.",
+                            text = "Setup note: Rebuild with JARVIS_FIREBASE_API_KEY and JARVIS_FIREBASE_APP_ID (or add android/app/google-services.json) to enable sign-in on device.",
                             style = MaterialTheme.typography.labelMedium,
                             color = JarvisColors.TertiaryIce
                         )
@@ -188,8 +188,8 @@ fun SignInScreen(
                         enabled = !busy,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = JarvisColors.PrimaryGold,
                             contentColor = JarvisColors.OnPrimaryGold

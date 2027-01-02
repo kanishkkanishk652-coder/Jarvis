@@ -125,18 +125,110 @@
   -webkit-backdrop-filter: blur(12px);
 }
 
+/* Windows Desktop — Graphite Workstation Theme (Fluent-inspired cool obsidian + sky blue) */
+html[data-platform="windows"] {
+  --color-primary: #38BDF8;
+  --color-on-primary: #062438;
+  --color-primary-container: #0284C7;
+  --color-on-primary-container: #E0F2FE;
+
+  --color-secondary: #2DD4BF;
+  --color-on-secondary: #042F2E;
+  --color-secondary-container: #115E59;
+  --color-on-secondary-container: #CCFBF1;
+
+  --color-tertiary: #A5B4FC;
+  --color-on-tertiary: #1E1B4B;
+  --color-tertiary-container: #312E81;
+  --color-on-tertiary-container: #E0E7FF;
+
+  --color-background: #0E1116;
+  --color-on-background: #E6ECF5;
+  --color-surface: #0E1116;
+  --color-surface-dim: #0A0D11;
+  --color-surface-bright: #2B3341;
+
+  --color-surface-container-lowest: #11151C;
+  --color-surface-container-low: #151921;
+  --color-surface-container: #191E28;
+  --color-surface-container-high: #1F2633;
+  --color-surface-container-highest: #283040;
+  --color-on-surface: #E6ECF5;
+  --color-surface-variant: #2D3748;
+  --color-on-surface-variant: #9EB0C7;
+
+  --color-outline: #64748B;
+  --color-outline-variant: #263040;
+
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-panel: 10px;
+}
+
+html[data-platform="windows"] .jarvis-glass {
+  background-color: rgba(17, 21, 28, 0.92);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Android Mobile — Emerald-Slate Touch Theme (matches native Jetpack Compose Theme.kt) */
+html[data-platform="android"] {
+  --color-primary: #4FD1C5;
+  --color-on-primary: #042422;
+  --color-primary-container: #0D9488;
+  --color-on-primary-container: #CCFBF1;
+
+  --color-secondary: #F6AD55;
+  --color-on-secondary: #331D00;
+  --color-secondary-container: #7C2D12;
+  --color-on-secondary-container: #FFEDD5;
+
+  --color-tertiary: #90CDF4;
+  --color-on-tertiary: #00243C;
+  --color-tertiary-container: #0C4A6E;
+  --color-on-tertiary-container: #E0F2FE;
+
+  --color-background: #0A1113;
+  --color-on-background: #E6F1F3;
+  --color-surface: #0A1113;
+  --color-surface-dim: #070D0F;
+  --color-surface-bright: #26393F;
+
+  --color-surface-container-lowest: #0F181B;
+  --color-surface-container-low: #142125;
+  --color-surface-container: #17262B;
+  --color-surface-container-high: #1B2C31;
+  --color-surface-container-highest: #23383F;
+  --color-on-surface: #E6F1F3;
+  --color-surface-variant: #2A4047;
+  --color-on-surface-variant: #9BB4BC;
+
+  --color-outline: #5C7B85;
+  --color-outline-variant: #263B42;
+
+  --radius-control: 14px;
+  --radius-card: 20px;
+  --radius-panel: 24px;
+}
+
+html[data-platform="android"] .jarvis-glass {
+  background-color: rgba(15, 24, 27, 0.9);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
 /* Refined Smoked Bronze scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0F0E0D;
+  background: var(--color-surface-container-lowest);
 }
 ::-webkit-scrollbar-thumb {
-  background: #382F1E;
+  background: var(--color-outline-variant);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #9B8F79;
+  background: var(--color-outline);
 }

@@ -11,27 +11,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object JarvisColors {
-    val BgCanvas = Color(0xFF141312)
-    val SurfaceLowest = Color(0xFF191716)
-    val SurfaceCard = Color(0xFF1D1B1A)
-    val SurfaceHigh = Color(0xFF282524)
-    val PrimaryGold = Color(0xFFFFD165)
-    val OnPrimaryGold = Color(0xFF291C00)
-    val SecondaryTeal = Color(0xFF4FDBC8)
-    val TertiaryIce = Color(0xFFADDDFF)
+    val BgCanvas = Color(0xFF0A1113)
+    val SurfaceLowest = Color(0xFF0F181B)
+    val SurfaceCard = Color(0xFF142125)
+    val SurfaceHigh = Color(0xFF1B2C31)
+    val PrimaryGold = Color(0xFF4FD1C5)
+    val OnPrimaryGold = Color(0xFF042422)
+    val SecondaryTeal = Color(0xFFF6AD55)
+    val TertiaryIce = Color(0xFF90CDF4)
     val ErrorRed = Color(0xFFFFB4AB)
-    val TextPrimary = Color(0xFFEDE6DF)
-    val TextMuted = Color(0xFFBEB5AC)
-    val OutlineHairline = Color(0xFF423B34)
+    val TextPrimary = Color(0xFFE6F1F3)
+    val TextMuted = Color(0xFF9BB4BC)
+    val OutlineHairline = Color(0xFF263B42)
 }
 
 private val JarvisColorScheme = darkColorScheme(
     primary = JarvisColors.PrimaryGold,
     onPrimary = JarvisColors.OnPrimaryGold,
     secondary = JarvisColors.SecondaryTeal,
-    onSecondary = Color(0xFF00201C),
+    onSecondary = Color(0xFF331D00),
     tertiary = JarvisColors.TertiaryIce,
-    onTertiary = Color(0xFF001E2E),
+    onTertiary = Color(0xFF00243C),
     background = JarvisColors.BgCanvas,
     onBackground = JarvisColors.TextPrimary,
     surface = JarvisColors.SurfaceCard,
@@ -47,29 +47,29 @@ private val JarvisTypography = Typography(
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
         color = JarvisColors.TextPrimary
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
+        fontSize = 16.sp,
         lineHeight = 22.sp,
         color = JarvisColors.TextPrimary
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontSize = 14.sp,
-        lineHeight = 20.sp,
+        lineHeight = 21.sp,
         color = JarvisColors.TextPrimary
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.4.sp,
+        letterSpacing = 0.2.sp,
         color = JarvisColors.TextMuted
     )
 )
