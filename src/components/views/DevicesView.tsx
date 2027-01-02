@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   Globe,
   KeyRound,
   Laptop,
+  Radio,
   RefreshCw,
   ShieldOff,
   Smartphone,
@@ -10,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   cancelCloudTask,
+  createCloudTask,
   listCloudTasks,
   listControlPlaneDevices,
   revokeControlPlaneDevice,
@@ -17,6 +20,7 @@ import {
 } from '../../lib/controlPlaneClient';
 import type {
   CloudTaskRecord,
+  CloudTaskType,
   DeviceType,
   RegisteredDeviceRecord,
 } from '../../types/controlPlane';
@@ -61,9 +65,15 @@ function DeviceIcon({ type }: { type: DeviceType }) {
 
 interface DevicesViewProps {
   onNotify: (title: string, detail: string, tone?: 'primary' | 'secondary' | 'tertiary') => void;
+  currentDeviceId?: string | null;
+  userEmail?: string | null;
 }
 
-export function DevicesView({ onNotify }: DevicesViewProps) {
+export function DevicesView({
+  onNotify,
+  currentDeviceId = null,
+  userEmail = null,
+}: DevicesViewProps) {
   const [devices, setDevices] = useState<RegisteredDeviceRecord[]>([]);
   const [tasks, setTasks] = useState<CloudTaskRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -97,7 +107,46 @@ export function DevicesView({ onNotify }: DevicesViewProps) {
 
   useEffect(() => {
     void loadAll();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadAll();
+      }
+    }, 15_000);
+    return () => window.clearInterval(timer);
   }, [loadAll]);
+
+  const handleQuickDispatch = async (
+    target: RegisteredDeviceRecord,
+    taskType: Extract<CloudTaskType, 'task.status_ping' | 'windows.health_check'>
+  ) => {
+    const senderId =
+      currentDeviceId ||
+      devices.find((d) => d.status === 'active' && d.deviceId !== target.deviceId)?.deviceId ||
+      target.deviceId;
+    setBusyDeviceId(target.deviceId);
+    setError(null);
+    try {
+      await createCloudTask({
+        createdByDeviceId: senderId,
+        targetDeviceId: target.deviceId,
+        taskType,
+        payload:
+          taskType === 'windows.health_check'
+            ? { includeBridge: true, includeCapabilities: true }
+            : { message: 'Ping from J.A.R.V.I.S. coordinator' },
+      });
+      onNotify(
+        taskType === 'windows.health_check' ? 'Health check queued' : 'Device ping sent',
+        `Sent ${taskType} to ${target.displayName}.`,
+        'secondary'
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to send ${taskType}.`);
+    } finally {
+      setBusyDeviceId(null);
+    }
+  };
 
   const handleRotate = async (device: RegisteredDeviceRecord) => {
     setBusyDeviceId(device.deviceId);
@@ -220,7 +269,9 @@ export function DevicesView({ onNotify }: DevicesViewProps) {
           onChange={setFilter}
         />
         <p className="font-body text-[12px] text-on-surface-variant">
-          Device keys stay hashed server-side and are never displayed in browser storage.
+          {userEmail
+            ? `Synced across every device signed in as ${userEmail}.`
+            : 'All clients signed in with the same Google account coordinate automatically.'}
         </p>
       </div>
 
@@ -256,6 +307,11 @@ export function DevicesView({ onNotify }: DevicesViewProps) {
                         <h4 className="font-title text-[15px] font-semibold text-on-surface truncate">
                           {device.displayName}
                         </h4>
+                        {currentDeviceId && device.deviceId === currentDeviceId && (
+                          <span className="font-label text-[12px] font-medium text-primary">
+                            This device
+                          </span>
+                        )}
                         <span
                           className={`font-label text-[12px] font-medium ${
                             isRevoked
@@ -281,6 +337,30 @@ export function DevicesView({ onNotify }: DevicesViewProps) {
 
                   {!isRevoked && (
                     <div className="flex items-center gap-2 shrink-0 flex-wrap lg:flex-nowrap">
+                      {device.deviceId !== currentDeviceId && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleQuickDispatch(device, 'task.status_ping')}
+                            className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-surface-container border border-outline-variant text-on-surface hover:border-secondary/70 font-label text-[12px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <Radio className="w-3.5 h-3.5 text-secondary" aria-hidden="true" />
+                            Ping
+                          </button>
+                          {device.deviceType === 'windows' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleQuickDispatch(device, 'windows.health_check')}
+                              className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-surface-container border border-outline-variant text-on-surface hover:border-primary/60 font-label text-[12px] font-medium cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Activity className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                              Health check
+                            </button>
+                          )}
+                        </>
+                      )}
                       <button
                         type="button"
                         disabled={isBusy}

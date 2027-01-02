@@ -1267,6 +1267,7 @@ export async function requestHybridPlan(params: {
   variables?: Record<string, string>;
   skillId?: string;
   skipSkillMatch?: boolean;
+  speed?: 'turbo' | 'fast' | 'precise';
   voicePrefs?: { assistantName?: string; language?: string };
   signal?: AbortSignal;
 }): Promise<HybridBatchPlan> {
@@ -1285,6 +1286,7 @@ export async function requestHybridPlan(params: {
       variables: params.variables,
       skillId: params.skillId,
       skipSkillMatch: params.skipSkillMatch,
+      speed: params.speed,
       voicePrefs: params.voicePrefs,
     }),
   });

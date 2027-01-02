@@ -192,6 +192,8 @@ export function SocialCommandCenter({
             liveOverview={liveOverview}
             liveConnectedCount={liveConnectedCount}
             onNavigate={setActiveSection}
+            onOpenApiKeysModal={onOpenApiKeysModal}
+            onAskJarvisCreate={onAskJarvisCreate}
           />
         );
       case 'accounts':

@@ -318,7 +318,7 @@ try:
     pyautogui = _pyautogui_mod
     Image = _pil_image_mod
     pyautogui.FAILSAFE = True
-    pyautogui.PAUSE = 0.015
+    pyautogui.PAUSE = 0.005
 except ImportError as exc:
     _MISSING_GUI_DEP = getattr(exc, "name", str(exc))
 
@@ -343,7 +343,7 @@ MAX_CAPTURE_WIDTH = 1920
 DEFAULT_JPEG_QUALITY = 68
 MIN_JPEG_QUALITY = 40
 MAX_JPEG_QUALITY = 85
-MIN_ACTION_INTERVAL_SEC = 0.04
+MIN_ACTION_INTERVAL_SEC = 0.015
 MAX_BATCH_ACTIONS = 6
 HYBRID_MAX_BATCH_STEPS = 16
 DEFAULT_STEP_TIMEOUT_MS = 8000
@@ -352,7 +352,7 @@ MAX_STEP_TIMEOUT_MS = 30000
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_MAX_FRAME_BYTES = 256 * 1024
 ACTIVE_RUN_WINDOW_SEC = 20.0
-TYPE_CHUNK_SIZE = 40
+TYPE_CHUNK_SIZE = 80
 
 ACTION_ALIASES = {
     "click": "click",
@@ -1928,7 +1928,8 @@ def capture_screen_payload(
     if orig_w > target_w:
         ratio = target_w / float(orig_w)
         new_size = (target_w, max(1, int(round(orig_h * ratio))))
-        resampling = getattr(Image, "Resampling", Image).LANCZOS
+        resample_enum = getattr(Image, "Resampling", Image)
+        resampling = getattr(resample_enum, "BILINEAR", getattr(resample_enum, "LANCZOS", 1))
         img = img.resize(new_size, resampling)
 
     buf = io.BytesIO()
@@ -2119,22 +2120,22 @@ def execute_gui_action(
 
     if action == "move":
         x, y = map_norm_to_screen(payload.get("x"), payload.get("y"), logical_w, logical_h)
-        pyautogui.moveTo(x, y, duration=0.04)
+        pyautogui.moveTo(x, y, duration=0.0)
         return {"ok": True, "summary": f"Moved cursor to ({x}, {y})"}
 
     if action == "drag":
         x1, y1 = map_norm_to_screen(payload.get("x"), payload.get("y"), logical_w, logical_h)
         x2, y2 = map_norm_to_screen(payload.get("toX"), payload.get("toY"), logical_w, logical_h)
-        pyautogui.moveTo(x1, y1, duration=0.04)
+        pyautogui.moveTo(x1, y1, duration=0.0)
         _check_failsafe_corner()
-        pyautogui.dragTo(x2, y2, duration=0.18, button="left")
+        pyautogui.dragTo(x2, y2, duration=0.12, button="left")
         return {"ok": True, "summary": f"Dragged ({x1}, {y1}) to ({x2}, {y2})"}
 
     if action == "type_text":
         if payload.get("x") is not None and payload.get("y") is not None:
             x, y = map_norm_to_screen(payload.get("x"), payload.get("y"), logical_w, logical_h)
             pyautogui.click(x=x, y=y)
-            time.sleep(0.03)
+            time.sleep(0.015)
 
         raw_text = payload.get("text")
         if not isinstance(raw_text, str):
@@ -2183,7 +2184,7 @@ def execute_gui_action(
                 if _is_cancelled(state, cancel_event):
                     return {"ok": False, "halted": True, "error": state.halt_reason or "Stopped by user."}
                 _check_failsafe_corner()
-                pyautogui.write(line[start : start + TYPE_CHUNK_SIZE], interval=0.002)
+                pyautogui.write(line[start : start + TYPE_CHUNK_SIZE], interval=0.0)
             if idx < len(lines) - 1:
                 if _is_cancelled(state, cancel_event):
                     return {"ok": False, "halted": True, "error": state.halt_reason or "Stopped by user."}
@@ -2257,7 +2258,7 @@ def execute_gui_action(
                     import ctypes  # noqa: PLC0415
 
                     if sx is not None and sy is not None:
-                        pyautogui.moveTo(sx, sy, duration=0.02)
+                        pyautogui.moveTo(sx, sy, duration=0.0)
                     ctypes.windll.user32.mouse_event(0x01000, 0, 0, int(amount), 0)
 
         has_xy = payload.get("x") is not None and payload.get("y") is not None

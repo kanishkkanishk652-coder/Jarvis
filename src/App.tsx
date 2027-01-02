@@ -33,6 +33,7 @@ import {
 import { SystemSetupModal } from './components/SystemSetupModal';
 import { createTauriNativeAdapter } from './lib/tauriNativeAdapter';
 import { applyDocumentPlatform, detectAppPlatform } from './lib/appPlatform';
+import { useDeviceCoordinator } from './lib/deviceCoordinator';
 import { TaskManagerCard } from './components/TaskManagerCard';
 import { TaskShortcutsCard } from './components/TaskShortcutsCard';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
@@ -242,6 +243,18 @@ export default function App() {
   const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
   const [verificationBusy, setVerificationBusy] = useState(false);
   const [accountLifecycle, setAccountLifecycle] = useState<AccountLifecycleInfo | null>(null);
+
+  const { currentDeviceId } = useDeviceCoordinator({
+    uid: user?.uid ?? null,
+    enabled: Boolean(
+      !needsAuth &&
+        user?.uid &&
+        !user.isLocalDev &&
+        user.emailVerified !== false &&
+        !pendingVerificationEmail
+    ),
+    platform: appPlatform,
+  });
 
   // Navigation & Filters
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
@@ -4640,7 +4653,11 @@ export default function App() {
           )}
 
           {activeSection === 'devices' && (
-            <DevicesView onNotify={handleHandsNotify} />
+            <DevicesView
+              onNotify={handleHandsNotify}
+              currentDeviceId={currentDeviceId}
+              userEmail={user?.email ?? null}
+            />
           )}
 
           {activeSection === 'social-studio' && (

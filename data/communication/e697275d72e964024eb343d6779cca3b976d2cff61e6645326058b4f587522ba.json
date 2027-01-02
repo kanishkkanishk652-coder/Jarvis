@@ -1,0 +1,48 @@
+{
+  "ownerId": "test-personal-wa-1798888435677",
+  "accounts": [
+    {
+      "accountId": "acc_whatsapp_6c682594a8",
+      "provider": "whatsapp",
+      "displayName": "My Personal WhatsApp",
+      "handleOrEmail": "+91 98765 43210",
+      "scopes": [],
+      "connectedAtMs": 1798888435678,
+      "status": "revoked",
+      "limitationNotice": "Personal WhatsApp Companion uses official WhatsApp links (wa.me) and your paired phone/PC — never scraping or risking account bans. OTPs, secrets, IDs, and documents are blocked from pre-filled replies, and you confirm Send inside WhatsApp.",
+      "whatsappMode": "personal_companion"
+    }
+  ],
+  "messages": [],
+  "approvals": [
+    {
+      "approvalId": "appr_02a61b7f5b9d_1798888435681",
+      "ownerId": "test-personal-wa-1798888435677",
+      "idempotencyKey": "idem_9c01ac4808e7bbcc2dc5",
+      "provider": "whatsapp",
+      "accountId": "acc_whatsapp_6c682594a8",
+      "recipient": "+91 98765 43210",
+      "body": "Calling you back around 5 PM today.",
+      "status": "rejected",
+      "attempts": 0,
+      "createdAtMs": 1798888435681,
+      "updatedAtMs": 1798888435683,
+      "lastError": "Account was disconnected/revoked before send."
+    }
+  ],
+  "sentHistory": [],
+  "rules": {
+    "trustedContacts": [],
+    "urgentKeywords": [
+      "urgent",
+      "asap",
+      "emergency",
+      "outage",
+      "immediately"
+    ],
+    "retentionDays": 90,
+    "quietHoursEnabled": false
+  },
+  "processedIdempotencyKeys": [],
+  "updatedAtMs": 1798888435683
+}

@@ -1,0 +1,33 @@
+{
+  "ownerId": "test-personal-wa-1798888426717",
+  "accounts": [
+    {
+      "accountId": "acc_whatsapp_fd833cfb25",
+      "provider": "whatsapp",
+      "displayName": "My Personal WhatsApp",
+      "handleOrEmail": "+91 98765 43210",
+      "scopes": [],
+      "connectedAtMs": 1798888426718,
+      "status": "connected",
+      "limitationNotice": "Personal WhatsApp Companion uses official WhatsApp links (wa.me) and your paired phone/PC — never scraping or risking account bans. OTPs, secrets, IDs, and documents are blocked from pre-filled replies, and you confirm Send inside WhatsApp.",
+      "whatsappMode": "personal_companion"
+    }
+  ],
+  "messages": [],
+  "approvals": [],
+  "sentHistory": [],
+  "rules": {
+    "trustedContacts": [],
+    "urgentKeywords": [
+      "urgent",
+      "asap",
+      "emergency",
+      "outage",
+      "immediately"
+    ],
+    "retentionDays": 90,
+    "quietHoursEnabled": false
+  },
+  "processedIdempotencyKeys": [],
+  "updatedAtMs": 1798888426718
+}

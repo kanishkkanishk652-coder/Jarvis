@@ -9,6 +9,8 @@ import {
   WORK_STATUS_LABELS,
   type SocialSectionId,
 } from './socialMeta';
+import { SocialAutopilotCard } from './SocialAutopilotCard';
+import type { WorkPlatform } from '../../types/jarvis';
 
 interface SocialDashboardProps {
   items: WorkItem[];
@@ -17,6 +19,12 @@ interface SocialDashboardProps {
   liveOverview?: PublishingQueueOverview | null;
   liveConnectedCount?: number | null;
   onNavigate: (section: SocialSectionId) => void;
+  onOpenApiKeysModal?: () => void;
+  onAskJarvisCreate?: (payload: {
+    platform: WorkPlatform;
+    format: string;
+    topic: string;
+  }) => void;
 }
 
 export function SocialDashboard({
@@ -26,6 +34,8 @@ export function SocialDashboard({
   liveOverview,
   liveConnectedCount,
   onNavigate,
+  onOpenApiKeysModal,
+  onAskJarvisCreate,
 }: SocialDashboardProps) {
   const draftsCount = items.filter(
     (i) => i.status === 'idea' || i.status === 'drafted'
@@ -161,6 +171,13 @@ export function SocialDashboard({
         ))}
       </div>
 
+      <SocialAutopilotCard
+        connectedAccountsCount={connectedAccountsCount}
+        onNavigate={onNavigate}
+        onOpenApiKeysModal={onOpenApiKeysModal}
+        onAskJarvisCreate={onAskJarvisCreate}
+      />
+
       {/* Setup Banner */}
       <div className="rounded-lg bg-surface-container border border-outline-variant p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
@@ -172,10 +189,10 @@ export function SocialDashboard({
           </span>
           <div className="min-w-0">
             <p className="font-label text-[13px] font-semibold text-on-surface">
-              Publishing integrations require setup
+              Approval-first social publishing
             </p>
             <p className="font-body text-[12px] text-on-surface-variant mt-0.5">
-              You can draft, edit, copy, push to Tasks, and send drafts to Gmail now. Direct social OAuth publishing and analytics will be enabled in a later phase.
+              Connect your official platform OAuth accounts and register your AI video/voice keys to generate videos, thumbnails, captions, and upload directly from the Publishing Queue after your approval.
             </p>
           </div>
         </div>
@@ -184,7 +201,7 @@ export function SocialDashboard({
           onClick={() => onNavigate('accounts')}
           className="px-3.5 py-1.5 rounded-md bg-surface-container-high border border-outline-variant font-label text-[12px] font-semibold text-on-surface hover:border-secondary cursor-pointer whitespace-nowrap"
         >
-          View setup status
+          Manage accounts
         </button>
       </div>
 

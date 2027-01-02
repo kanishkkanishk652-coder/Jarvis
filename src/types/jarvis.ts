@@ -561,7 +561,7 @@ export interface BuiltWebsite {
 
 export type DesktopHandsMode = 'hands' | 'guide' | 'record' | 'workflows';
 export type DesktopHandsRunPolicy = 'approve' | 'auto';
-export type DesktopHandsSpeed = 'fast' | 'precise';
+export type DesktopHandsSpeed = 'turbo' | 'fast' | 'precise';
 export type DesktopHandsActionType =
   | 'click'
   | 'double_click'

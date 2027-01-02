@@ -6,8 +6,10 @@ import {
   Mail,
   MessageCircle,
   RefreshCw,
+  Reply,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -29,6 +31,11 @@ interface CommMessageView {
   extractedDeadline?: string;
   promptInjectionDetected: boolean;
   timestampMs: number;
+  containsSensitiveData?: boolean;
+  sensitiveCategories?: string[];
+  protectedAttachments?: string[];
+  safeSummaryForUser?: string;
+  attachments?: Array<{ id: string; fileName: string; mimeType: string; sizeBytes: number }>;
 }
 
 interface CommApprovalView {
@@ -51,6 +58,7 @@ interface CommAccountView {
   handleOrEmail: string;
   status: string;
   limitationNotice: string;
+  whatsappMode?: 'business_api' | 'personal_companion';
 }
 
 interface CommRulesView {
@@ -88,9 +96,24 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
   const [editBody, setEditBody] = useState('');
 
   // Connect account form
-  const [connProvider, setConnProvider] = useState<'gmail' | 'telegram' | 'whatsapp'>('gmail');
+  const [connProvider, setConnProvider] = useState<'gmail' | 'telegram' | 'whatsapp' | 'whatsapp_personal'>('gmail');
   const [connHandle, setConnHandle] = useState('');
   const [connLabel, setConnLabel] = useState('');
+  const [connWaPhoneId, setConnWaPhoneId] = useState('');
+  const [safeWaLinks, setSafeWaLinks] = useState<Record<string, string>>({});
+
+  // Live provider sync & status
+  const [providerStatus, setProviderStatus] = useState({
+    telegramConfigured: false,
+    whatsappConfigured: false,
+    whatsappWebhookConfigured: false,
+  });
+  const [syncingProvider, setSyncingProvider] = useState<'gmail' | 'telegram' | null>(null);
+
+  // Instruction-guided reply drafting
+  const [replyingKey, setReplyingKey] = useState<string | null>(null);
+  const [replyInstruction, setReplyInstruction] = useState('');
+  const [draftingReply, setDraftingReply] = useState(false);
 
   const [trustedDraft, setTrustedDraft] = useState('');
   const [retentionDraft, setRetentionDraft] = useState(90);
@@ -109,6 +132,13 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
       setSentHistory(Array.isArray(json.sentHistory) ? json.sentHistory : []);
       setAccounts(Array.isArray(json.accounts) ? json.accounts : []);
       setLimitations(json.limitations || {});
+      if (json.providerStatus) {
+        setProviderStatus({
+          telegramConfigured: Boolean(json.providerStatus.telegramConfigured),
+          whatsappConfigured: Boolean(json.providerStatus.whatsappConfigured),
+          whatsappWebhookConfigured: Boolean(json.providerStatus.whatsappWebhookConfigured),
+        });
+      }
       if (json.rules) {
         setRules(json.rules);
         setTrustedDraft((json.rules.trustedContacts || []).join(', '));
@@ -125,29 +155,150 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
     void loadInbox();
   }, [loadInbox]);
 
+  const handleSyncGmail = async () => {
+    if (!googleAccessToken) {
+      setErrorMsg('Sign in with Google Workspace in Settings to sync Gmail messages.');
+      return;
+    }
+    setSyncingProvider('gmail');
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const base = await getWebAuthHeaders();
+      const res = await fetch('/api/jarvis/comm/sync/gmail', {
+        method: 'POST',
+        headers: {
+          ...base,
+          'Content-Type': 'application/json',
+          'X-Google-Access-Token': googleAccessToken,
+        },
+        body: JSON.stringify({ maxResults: 15 }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || 'Gmail sync failed.');
+      setStatusMsg(`Synced ${json.syncedCount ?? 0} Gmail message(s). OTPs, keys, and document contents are automatically protected.`);
+      await loadInbox();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gmail sync failed.');
+    } finally {
+      setSyncingProvider(null);
+    }
+  };
+
+  const handleSyncTelegram = async () => {
+    setSyncingProvider('telegram');
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const base = await getWebAuthHeaders();
+      const res = await fetch('/api/jarvis/comm/sync/telegram', {
+        method: 'POST',
+        headers: { ...base, 'Content-Type': 'application/json' },
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || 'Telegram sync failed.');
+      setStatusMsg(`Synced ${json.syncedCount ?? 0} Telegram message(s). OTPs, keys, and document contents are automatically protected.`);
+      await loadInbox();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Telegram sync failed.');
+    } finally {
+      setSyncingProvider(null);
+    }
+  };
+
+  const handleDraftReply = async (msg: CommMessageView) => {
+    if (!replyInstruction.trim()) {
+      setErrorMsg('Enter instructions for how Jarvis should reply.');
+      return;
+    }
+    setDraftingReply(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const headers = { ...(await getWebAuthHeaders()), 'Content-Type': 'application/json' };
+      const res = await fetch('/api/jarvis/comm/draft-reply', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          provider: msg.provider,
+          messageId: msg.id,
+          instruction: replyInstruction.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || 'Could not draft reply.');
+      setReplyingKey(null);
+      setReplyInstruction('');
+      setStatusMsg('Reply drafted safely without sensitive data. Review and confirm in Drafts & Approvals.');
+      setTab('approvals');
+      await loadInbox();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not draft reply.');
+    } finally {
+      setDraftingReply(false);
+    }
+  };
+
+  const handlePreparePersonalWhatsAppLink = async (item: CommApprovalView) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const headers = { ...(await getWebAuthHeaders()), 'Content-Type': 'application/json' };
+      const res = await fetch('/api/jarvis/comm/personal-whatsapp/link', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ phone: item.recipient, text: item.body }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.url) {
+        throw new Error(json.error || 'Could not generate WhatsApp link.');
+      }
+      setSafeWaLinks((prev) => ({ ...prev, [item.approvalId]: String(json.url) }));
+      setStatusMsg('Safe WhatsApp link ready. Tap Open link below, then review and press Send inside WhatsApp.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not prepare WhatsApp link.');
+    }
+  };
+
   const handleConnect = async () => {
     if (!connHandle.trim()) {
-      setErrorMsg('Enter an email address, Telegram bot handle, or WhatsApp Business number.');
+      setErrorMsg('Enter an email address, Telegram bot handle, or WhatsApp phone number.');
       return;
     }
     setErrorMsg(null);
     setStatusMsg(null);
     try {
       const headers = { ...(await getWebAuthHeaders()), 'Content-Type': 'application/json' };
+      const apiProvider = connProvider === 'whatsapp_personal' ? 'whatsapp' : connProvider;
       const res = await fetch('/api/jarvis/comm/accounts', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          provider: connProvider,
-          displayName: connLabel.trim() || connProvider,
+          provider: apiProvider,
+          displayName:
+            connLabel.trim() ||
+            (connProvider === 'whatsapp_personal' ? 'Personal WhatsApp' : apiProvider),
           handleOrEmail: connHandle.trim(),
+          ...(connProvider === 'whatsapp_personal'
+            ? { whatsappMode: 'personal_companion' }
+            : connProvider === 'whatsapp'
+              ? {
+                  whatsappMode: 'business_api',
+                  ...(connWaPhoneId.trim() ? { whatsappPhoneNumberId: connWaPhoneId.trim() } : {}),
+                }
+              : {}),
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Connection failed.');
       setConnHandle('');
       setConnLabel('');
-      setStatusMsg('Account record added. Outbound messages always require your explicit confirmation.');
+      setConnWaPhoneId('');
+      setStatusMsg(
+        connProvider === 'whatsapp_personal'
+          ? 'Personal WhatsApp Companion added. Sensitive data is always blocked from pre-filled replies.'
+          : 'Account record added. Outbound messages always require your explicit confirmation.'
+      );
       await loadInbox();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not connect account.');
@@ -273,19 +424,52 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
     <div className="flex flex-col gap-6 max-w-[1040px] w-full mx-auto">
       <PageHeader
         title="Communication Hub"
-        description="Unified Gmail, Telegram Bot API, and WhatsApp Business messaging with prompt-injection protection and explicit send approval."
+        description="Unified Gmail, Telegram, and WhatsApp messaging with automatic OTP & document protection and explicit send approval."
         actions={
-          <button
-            type="button"
-            onClick={() => void loadInbox()}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-lg bg-surface-container border border-outline-variant text-on-surface hover:border-primary/60 font-label text-[13px] cursor-pointer disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            Refresh
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => void handleSyncGmail()}
+              disabled={syncingProvider !== null || !googleAccessToken}
+              title={googleAccessToken ? 'Pull latest Gmail inbox messages' : 'Sign in with Google Workspace in Settings first'}
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-surface-container border border-outline-variant text-on-surface hover:border-primary/60 font-label text-[12px] cursor-pointer disabled:opacity-50"
+            >
+              <Mail className={`w-3.5 h-3.5 ${syncingProvider === 'gmail' ? 'animate-pulse' : ''}`} aria-hidden="true" />
+              {syncingProvider === 'gmail' ? 'Syncing…' : 'Sync Gmail'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSyncTelegram()}
+              disabled={syncingProvider !== null || !providerStatus.telegramConfigured}
+              title={providerStatus.telegramConfigured ? 'Pull latest Telegram Bot messages' : 'Add TELEGRAM_BOT_TOKEN on server first'}
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-surface-container border border-outline-variant text-on-surface hover:border-primary/60 font-label text-[12px] cursor-pointer disabled:opacity-50"
+            >
+              <MessageCircle className={`w-3.5 h-3.5 ${syncingProvider === 'telegram' ? 'animate-pulse' : ''}`} aria-hidden="true" />
+              {syncingProvider === 'telegram' ? 'Syncing…' : 'Sync Telegram'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadInbox()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-lg bg-surface-container border border-outline-variant text-on-surface hover:border-primary/60 font-label text-[13px] cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Refresh
+            </button>
+          </div>
         }
       />
+
+      <div className="flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant text-[12px] text-on-surface-variant">
+        <span className="inline-flex items-center gap-1.5 text-secondary font-medium">
+          <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+          Privacy shield active
+        </span>
+        <span>OTPs, passwords, keys, IDs, and document contents are redacted before storage or AI replies.</span>
+        <span className="ml-auto font-mono text-[11px] text-on-surface-variant">
+          Gmail: {googleAccessToken ? 'ready' : 'connect'} · Telegram: {providerStatus.telegramConfigured ? 'ready' : 'setup'} · WhatsApp: {providerStatus.whatsappWebhookConfigured ? 'webhook ready' : 'setup'}
+        </span>
+      </div>
 
       <SegmentedTabs ariaLabel="Communication sections" options={tabs} activeId={tab} onChange={setTab} />
 
@@ -320,31 +504,88 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
               />
             ) : (
               <ul className="divide-y divide-outline-variant">
-                {shownMessages.map((msg) => (
-                  <li key={`${msg.provider}:${msg.id}`} className="p-5 flex flex-col gap-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                        <span className="font-semibold text-on-surface">{msg.sender}</span>
-                        <span className="font-mono text-[11px] text-on-surface-variant uppercase">{msg.provider}</span>
-                        <span className="font-label text-[11px] text-primary">{msg.importance}</span>
-                        {msg.extractedDeadline && (
-                          <span className="font-label text-[11px] text-secondary">Due: {msg.extractedDeadline}</span>
+                {shownMessages.map((msg) => {
+                  const msgKey = `${msg.provider}:${msg.id}`;
+                  const isReplying = replyingKey === msgKey;
+                  return (
+                    <li key={msgKey} className="p-5 flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                          <span className="font-semibold text-on-surface">{msg.sender}</span>
+                          <span className="font-mono text-[11px] text-on-surface-variant uppercase">{msg.provider}</span>
+                          <span className="font-label text-[11px] text-primary">{msg.importance}</span>
+                          {msg.extractedDeadline && (
+                            <span className="font-label text-[11px] text-secondary">Due: {msg.extractedDeadline}</span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[11px] text-on-surface-variant">
+                          {new Date(msg.timestampMs).toLocaleString()}
+                        </span>
+                      </div>
+                      {msg.subject && <p className="font-title text-[14px] text-on-surface">{msg.subject}</p>}
+                      {msg.containsSensitiveData && msg.safeSummaryForUser && (
+                        <div className="flex items-start gap-2 rounded-lg bg-surface-container border border-secondary/40 px-3 py-2 text-[12px] text-on-surface">
+                          <ShieldCheck className="w-4 h-4 text-secondary mt-0.5 shrink-0" aria-hidden="true" />
+                          <span>{msg.safeSummaryForUser}</span>
+                        </div>
+                      )}
+                      <p className="font-body text-[13px] text-on-surface-variant whitespace-pre-wrap">{msg.text}</p>
+                      {msg.promptInjectionDetected && (
+                        <div className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-error">
+                          <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                          Potential prompt injection neutralized — treated strictly as untrusted data.
+                        </div>
+                      )}
+                      <div className="pt-1 flex flex-col gap-2">
+                        {!isReplying ? (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReplyingKey(msgKey);
+                                setReplyInstruction('');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 h-7 rounded-md border border-outline-variant text-on-surface hover:border-primary/60 font-label text-[11px] cursor-pointer"
+                            >
+                              <Reply className="w-3 h-3" aria-hidden="true" />
+                              Reply with instructions
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              type="text"
+                              value={replyInstruction}
+                              onChange={(e) => setReplyInstruction(e.target.value)}
+                              placeholder="Tell Jarvis how to reply (e.g. Say I'll review this tomorrow at 11 AM)"
+                              className="flex-1 h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-[12px]"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void handleDraftReply(msg);
+                              }}
+                            />
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={draftingReply}
+                                onClick={() => void handleDraftReply(msg)}
+                                className="px-3 h-9 rounded-lg bg-primary text-on-primary font-label text-[12px] font-semibold cursor-pointer disabled:opacity-60"
+                              >
+                                {draftingReply ? 'Drafting…' : 'Draft reply'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setReplyingKey(null)}
+                                className="px-3 h-9 rounded-lg border border-outline-variant text-on-surface font-label text-[12px] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
                         )}
                       </div>
-                      <span className="font-mono text-[11px] text-on-surface-variant">
-                        {new Date(msg.timestampMs).toLocaleString()}
-                      </span>
-                    </div>
-                    {msg.subject && <p className="font-title text-[14px] text-on-surface">{msg.subject}</p>}
-                    <p className="font-body text-[13px] text-on-surface-variant">{msg.text}</p>
-                    {msg.promptInjectionDetected && (
-                      <div className="mt-1 inline-flex items-center gap-1.5 text-[12px] text-error">
-                        <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
-                        Potential prompt injection neutralized — treated strictly as untrusted data.
-                      </div>
-                    )}
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </SurfaceCard>
@@ -399,14 +640,46 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
                     <p className="font-body text-[13px] text-on-surface whitespace-pre-wrap">{item.body}</p>
                   )}
                   <div className="flex items-center gap-2 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => void handleApproveSend(item.approvalId)}
-                      className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-primary text-on-primary font-label text-[12px] font-semibold cursor-pointer"
-                    >
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                      Confirm &amp; send
-                    </button>
+                    {(() => {
+                      const targetAcc = accounts.find((a) => a.accountId === item.accountId);
+                      const isPersonalWa =
+                        item.provider === 'whatsapp' && targetAcc?.whatsappMode === 'personal_companion';
+                      const preparedLink = safeWaLinks[item.approvalId];
+                      if (isPersonalWa) {
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handlePreparePersonalWhatsAppLink(item)}
+                              className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-primary text-on-primary font-label text-[12px] font-semibold cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                              Prepare WhatsApp link
+                            </button>
+                            {preparedLink && (
+                              <a
+                                href={preparedLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg border border-secondary/60 text-secondary font-label text-[12px] font-semibold"
+                              >
+                                Open in WhatsApp
+                              </a>
+                            )}
+                          </>
+                        );
+                      }
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => void handleApproveSend(item.approvalId)}
+                          className="inline-flex items-center gap-1.5 px-3 h-8 rounded-lg bg-primary text-on-primary font-label text-[12px] font-semibold cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          Confirm &amp; send
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => {
@@ -465,12 +738,13 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
               <select
                 value={connProvider}
-                onChange={(e) => setConnProvider(e.target.value as 'gmail' | 'telegram' | 'whatsapp')}
+                onChange={(e) => setConnProvider(e.target.value as 'gmail' | 'telegram' | 'whatsapp' | 'whatsapp_personal')}
                 aria-label="Messaging service"
                 className="h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-[13px]"
               >
                 <option value="gmail">Gmail (OAuth 2.0)</option>
                 <option value="telegram">Telegram Bot API</option>
+                <option value="whatsapp_personal">Personal WhatsApp (Companion)</option>
                 <option value="whatsapp">WhatsApp Business Cloud API</option>
               </select>
               <input
@@ -484,7 +758,13 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
                 type="text"
                 value={connHandle}
                 onChange={(e) => setConnHandle(e.target.value)}
-                placeholder={connProvider === 'gmail' ? 'you@gmail.com' : connProvider === 'telegram' ? '@your_bot' : '+15550001234'}
+                placeholder={
+                  connProvider === 'gmail'
+                    ? 'you@gmail.com'
+                    : connProvider === 'telegram'
+                      ? '@your_bot'
+                      : '+919876543210'
+                }
                 className="h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-[13px]"
               />
               <button
@@ -495,7 +775,24 @@ export function CommunicationHubPanel({ googleAccessToken }: CommunicationHubPan
                 Add account
               </button>
             </div>
-            {limitations[connProvider] && (
+            {connProvider === 'whatsapp' && (
+              <input
+                type="text"
+                value={connWaPhoneId}
+                onChange={(e) => setConnWaPhoneId(e.target.value)}
+                placeholder="WhatsApp Phone Number ID (required to route incoming webhooks to your inbox)"
+                className="h-9 px-3 rounded-lg bg-surface-container-lowest border border-outline-variant text-on-surface text-[13px]"
+              />
+            )}
+            {connProvider === 'whatsapp_personal' && (
+              <div className="flex items-start gap-2 rounded-lg bg-surface-container border border-secondary/40 p-3 text-[12px] text-on-surface-variant">
+                <ShieldCheck className="w-4 h-4 text-secondary mt-0.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Personal WhatsApp Companion works with your normal phone number via official WhatsApp links and your paired device — zero scraping or ban risk. OTPs, secrets, IDs, and documents are blocked from pre-filled replies.
+                </span>
+              </div>
+            )}
+            {connProvider !== 'whatsapp_personal' && limitations[connProvider] && (
               <div className="flex items-start gap-2 rounded-lg bg-surface-container border border-outline-variant p-3 text-[12px] text-on-surface-variant">
                 <AlertTriangle className="w-4 h-4 text-primary mt-0.5 shrink-0" aria-hidden="true" />
                 <span>{limitations[connProvider]}</span>

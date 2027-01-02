@@ -155,40 +155,83 @@ function readStoredPolicy(): DesktopHandsRunPolicy {
 function readStoredSpeed(): DesktopHandsSpeed {
   try {
     const val = window.localStorage.getItem(SPEED_MODE_STORAGE_KEY);
-    if (val === 'fast' || val === 'precise') return val;
+    if (val === 'turbo' || val === 'fast' || val === 'precise') return val;
   } catch {
     // ignore storage errors
   }
-  return 'fast';
+  return 'turbo';
+}
+
+function getCaptureOptions(speed: DesktopHandsSpeed, active?: boolean) {
+  if (speed === 'turbo') {
+    return active !== undefined
+      ? { maxWidth: 1024, quality: 58, active }
+      : { maxWidth: 1024, quality: 58 };
+  }
+  if (speed === 'fast') {
+    return active !== undefined
+      ? { maxWidth: 1280, quality: 65, active }
+      : { maxWidth: 1280, quality: 65 };
+  }
+  return active !== undefined
+    ? { maxWidth: 1920, quality: 78, active }
+    : { maxWidth: 1920, quality: 78 };
 }
 
 function getSettleDelayMs(
   lastAction: DesktopHandsAction,
   speed: DesktopHandsSpeed
 ): number {
+  if (speed === 'turbo') {
+    switch (lastAction.action) {
+      case 'wait':
+        return 30;
+      case 'scroll':
+      case 'move':
+        return 55;
+      case 'type_text':
+        return lastAction.pressEnter ? 220 : 45;
+      case 'press_key': {
+        const k = (lastAction.key || '').toLowerCase();
+        if (k === 'enter' || k === 'return' || k === 'win' || k === 'command' || k === 'cmd') {
+          return 190;
+        }
+        return 45;
+      }
+      case 'click':
+      case 'right_click':
+        return 75;
+      case 'double_click':
+      case 'hotkey':
+      case 'drag':
+        return 160;
+      case 'done':
+        return 0;
+    }
+  }
   const fast = speed === 'fast';
   switch (lastAction.action) {
     case 'wait':
-      return 50;
+      return fast ? 40 : 50;
     case 'scroll':
     case 'move':
-      return fast ? 140 : 240;
+      return fast ? 90 : 240;
     case 'type_text':
-      return lastAction.pressEnter ? (fast ? 550 : 800) : (fast ? 100 : 180);
+      return lastAction.pressEnter ? (fast ? 360 : 800) : (fast ? 70 : 180);
     case 'press_key': {
       const k = (lastAction.key || '').toLowerCase();
       if (k === 'enter' || k === 'return' || k === 'win' || k === 'command' || k === 'cmd') {
-        return fast ? 460 : 680;
+        return fast ? 300 : 680;
       }
-      return fast ? 110 : 190;
+      return fast ? 75 : 190;
     }
     case 'click':
     case 'right_click':
-      return fast ? 200 : 340;
+      return fast ? 130 : 340;
     case 'double_click':
     case 'hotkey':
     case 'drag':
-      return fast ? 400 : 620;
+      return fast ? 260 : 620;
     case 'done':
       return 0;
   }
@@ -889,10 +932,7 @@ export function DesktopHandsPanel({
         );
         if (!queuedVoiceGoalRef.current && !queuedWorkflowRef.current) {
           try {
-            const capOpts =
-              speedModeRef.current === 'fast'
-                ? { maxWidth: 1280, quality: 68 }
-                : { maxWidth: 1920, quality: 78 };
+            const capOpts = getCaptureOptions(speedModeRef.current);
             const previewRes = await manager.execute({
               type: 'capture_screen',
               options: capOpts,
@@ -1042,8 +1082,8 @@ export function DesktopHandsPanel({
                 deviceCredential: credential,
                 capabilities: caps,
                 transport,
-                pollIntervalMs: 5_000,
-                maxBackoffMs: 30_000,
+                pollIntervalMs: 1_500,
+                maxBackoffMs: 15_000,
                 requestLocalApproval: (task) =>
                   new Promise<boolean>((resolve) => {
                     if (!mountedRef.current) {
@@ -1311,10 +1351,7 @@ export function DesktopHandsPanel({
 
   const acquireFrame = useCallback(
     async (allowReuseUpload: boolean, isActiveRun = false): Promise<DesktopHandsFrame> => {
-      const capOpts =
-        speedModeRef.current === 'fast'
-          ? { maxWidth: 1280, quality: 68, active: isActiveRun }
-          : { maxWidth: 1920, quality: 78, active: isActiveRun };
+      const capOpts = getCaptureOptions(speedModeRef.current, isActiveRun);
 
       if (modeRef.current === 'hands') {
         if (!bridgeConnectedRef.current || !bridgeTokenRef.current || !providerManagerRef.current) {
@@ -1954,6 +1991,7 @@ export function DesktopHandsPanel({
             variables: opts?.variables,
             skillId: opts?.skillId,
             skipSkillMatch: opts?.skipSkillMatch,
+            speed: speedModeRef.current,
             voicePrefs: {
               assistantName,
               language: voiceConfigRef.current.language,
@@ -2707,7 +2745,12 @@ export function DesktopHandsPanel({
       setSensitiveInputDraft('');
 
       if (!opts?.skipDelay && typeof wfStep.delayMs === 'number' && wfStep.delayMs > 0) {
-        const cap = speedModeRef.current === 'fast' ? 3000 : 5000;
+        const cap =
+          speedModeRef.current === 'turbo'
+            ? 1500
+            : speedModeRef.current === 'fast'
+              ? 3000
+              : 5000;
         const wait = Math.min(cap, Math.max(0, wfStep.delayMs));
         if (wait > 0) {
           setStatusMessage(
@@ -4149,6 +4192,18 @@ export function DesktopHandsPanel({
                       aria-label="Planning speed"
                       className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-surface-container-lowest border border-outline-variant"
                     >
+                      <button
+                        type="button"
+                        aria-pressed={speedMode === 'turbo'}
+                        onClick={() => updateSpeedMode('turbo')}
+                        className={`px-2.5 py-1 rounded-md font-label text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                          speedMode === 'turbo'
+                            ? 'bg-surface-container-high text-primary'
+                            : 'text-on-surface-variant hover:text-on-surface'
+                        }`}
+                      >
+                        Turbo
+                      </button>
                       <button
                         type="button"
                         aria-pressed={speedMode === 'fast'}
