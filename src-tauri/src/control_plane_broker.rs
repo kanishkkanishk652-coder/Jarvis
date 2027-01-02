@@ -403,9 +403,8 @@ pub(crate) fn send_winhttp_request(
         WinHttpAddRequestHeaders, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
         WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE, WINHTTP_NO_HEADER_INDEX,
-        WINHTTP_NO_PROXY_BYPASS, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_REFERER,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE,
     };
 
     let ua = to_wide_null("JARVIS-Desktop-Broker/1.0");
@@ -413,8 +412,8 @@ pub(crate) fn send_winhttp_request(
         WinHttpOpen(
             ua.as_ptr(),
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            WINHTTP_NO_PROXY_NAME,
-            WINHTTP_NO_PROXY_BYPASS,
+            std::ptr::null(), // WINHTTP_NO_PROXY_NAME
+            std::ptr::null(), // WINHTTP_NO_PROXY_BYPASS
             0,
         )
     });
@@ -445,7 +444,7 @@ pub(crate) fn send_winhttp_request(
             method_w.as_ptr(),
             path_w.as_ptr(),
             std::ptr::null(),
-            WINHTTP_NO_REFERER,
+            std::ptr::null(), // WINHTTP_NO_REFERER
             accept_arr.as_ptr(),
             flags,
         )
@@ -482,7 +481,7 @@ pub(crate) fn send_winhttp_request(
             h_request.0,
             std::ptr::null(),
             0,
-            body_ptr as *mut _,
+            body_ptr,
             body_len,
             body_len,
             0,
@@ -504,7 +503,7 @@ pub(crate) fn send_winhttp_request(
             std::ptr::null(),
             &mut status_code as *mut _ as *mut _,
             &mut status_size,
-            WINHTTP_NO_HEADER_INDEX,
+            std::ptr::null_mut(), // WINHTTP_NO_HEADER_INDEX
         )
     };
     if q_ok == 0 {
