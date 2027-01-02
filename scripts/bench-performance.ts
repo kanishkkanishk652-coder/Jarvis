@@ -48,6 +48,7 @@ async function main() {
 
   // 1. Seed 50 temporary benchmark skills into SQLite
   await ensureHandsRegistryReady();
+  const benchOwner = 'fb:bench_perf_owner';
   const benchIds: string[] = [];
   for (let i = 0; i < 50; i++) {
     const id = `bench-skill-${String(i).padStart(2, '0')}`;
@@ -68,12 +69,12 @@ async function main() {
       ],
       source: 'recorded',
     });
-    upsertSkillSync(skill, false);
+    upsertSkillSync(skill, false, benchOwner);
   }
 
   try {
     // Warm one lookup
-    routeIntent('run bench routine 25');
+    routeIntent('run bench routine 25', undefined, { ownerId: benchOwner });
     resetSkillFastPathMetrics();
 
     // Measure 200 mixed routeIntent() calls across 50+ skills
@@ -85,7 +86,7 @@ async function main() {
     ];
     const rStart = performance.now();
     for (let i = 0; i < 200; i++) {
-      routeIntent(queries[i % queries.length]);
+      routeIntent(queries[i % queries.length], undefined, { ownerId: benchOwner });
     }
     const routeTotalMs = performance.now() - rStart;
     const routeAvgMs = routeTotalMs / 200;
@@ -96,7 +97,7 @@ async function main() {
     let fpOk = 0;
     const caps = { system: true, browser: false, uia: false, vision: true };
     for (let i = 0; i < 50; i++) {
-      const r = routeIntent(`open bench app ${i % 50} for quarterly metrics`);
+      const r = routeIntent(`open bench app ${i % 50} for quarterly metrics`, undefined, { ownerId: benchOwner });
       if (r.skill) {
         const b = buildSkillCompoundBatch(r.skill, r.extractedVariables, caps);
         fpBatchTimes.push(b.batchBuildMs);
@@ -112,7 +113,7 @@ async function main() {
     const lStart = performance.now();
     let skillCount = 0;
     for (let i = 0; i < 50; i++) {
-      skillCount = listSkillsSync().length;
+      skillCount = listSkillsSync(undefined, benchOwner).length;
     }
     const listTotalMs = performance.now() - lStart;
     const listAvgMs = listTotalMs / 50;
@@ -144,7 +145,7 @@ async function main() {
       })
     );
   } finally {
-    for (const id of benchIds) deleteSkillSync(id);
+    for (const id of benchIds) deleteSkillSync(id, benchOwner);
   }
 
   // 2. Measure checkMediaBinaries() x5 consecutive calls

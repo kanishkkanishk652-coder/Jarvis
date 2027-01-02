@@ -58,7 +58,7 @@ class AndroidVoiceController(
         tts = TextToSpeech(appContext) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
-                tts?.language = Locale.US
+                applyLocaleWithFallback(tts, "en-IN")
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _state.value = _state.value.copy(speaking = true)
@@ -91,7 +91,7 @@ class AndroidVoiceController(
         )
     }
 
-    fun startListening(languageTag: String = "en-US") {
+    fun startListening(languageTag: String = "en-IN") {
         refreshPermissionState()
         if (!_state.value.permissionGranted) {
             _state.value = _state.value.copy(
@@ -173,21 +173,50 @@ class AndroidVoiceController(
         }
     }
 
-    fun speakLocal(text: String, languageTag: String = "en-US") {
+    fun speakLocal(text: String, languageTag: String = "en-IN") {
         val clean = text.trim()
         if (clean.isEmpty() || !ttsReady) return
-        val locale = Locale.forLanguageTag(languageTag)
-        tts?.language = locale
+        applyLocaleWithFallback(tts, languageTag)
         _state.value = _state.value.copy(speaking = true)
         tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "jarvis_${System.currentTimeMillis()}")
     }
 
-    fun playBase64Audio(base64Data: String, mimeType: String) {
+    private fun applyLocaleWithFallback(engine: TextToSpeech?, languageTag: String) {
+        if (engine == null) return
+        val requested = Locale.forLanguageTag(languageTag.ifBlank { "en-IN" })
+        val primaryStatus = engine.setLanguage(requested)
+        if (primaryStatus != TextToSpeech.LANG_MISSING_DATA &&
+            primaryStatus != TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
+            return
+        }
+        if (languageTag.lowercase(Locale.ROOT).startsWith("hi")) {
+            val indianEnStatus = engine.setLanguage(Locale.forLanguageTag("en-IN"))
+            if (indianEnStatus != TextToSpeech.LANG_MISSING_DATA &&
+                indianEnStatus != TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                return
+            }
+        }
+        engine.setLanguage(Locale.US)
+    }
+
+    fun playBase64Audio(
+        base64Data: String,
+        mimeType: String,
+        onPlaybackError: (() -> Unit)? = null
+    ) {
         stopSpeaking()
         val ext = if (mimeType.contains("mpeg") || mimeType.contains("mp3")) "mp3" else "wav"
         val tempFile = File.createTempFile("jarvis_tts_", ".$ext", appContext.cacheDir)
         try {
             val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+            if (bytes.isEmpty()) {
+                tempFile.delete()
+                _state.value = _state.value.copy(speaking = false)
+                onPlaybackError?.invoke()
+                return
+            }
             tempFile.writeBytes(bytes)
             val player = MediaPlayer().apply {
                 setDataSource(tempFile.absolutePath)
@@ -200,6 +229,7 @@ class AndroidVoiceController(
                     tempFile.delete()
                     _state.value = _state.value.copy(speaking = false)
                     mp.release()
+                    onPlaybackError?.invoke()
                     true
                 }
                 prepare()
@@ -210,6 +240,7 @@ class AndroidVoiceController(
         } catch (_: Throwable) {
             tempFile.delete()
             _state.value = _state.value.copy(speaking = false)
+            onPlaybackError?.invoke()
         }
     }
 

@@ -1,6 +1,7 @@
 package com.jarvis.commandcenter.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.jarvis.commandcenter.data.JarvisNotificationItem
 import com.jarvis.commandcenter.ui.theme.JarvisColors
 import com.jarvis.commandcenter.viewmodel.JarvisUiState
 
@@ -30,7 +32,8 @@ fun NotificationsScreen(
     state: JarvisUiState,
     notificationPermissionGranted: Boolean,
     onRequestNotificationPermission: () -> Unit,
-    onMarkAllRead: () -> Unit
+    onMarkAllRead: () -> Unit,
+    onOpenNotification: (JarvisNotificationItem) -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier
@@ -40,10 +43,10 @@ fun NotificationsScreen(
     ) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(text = "Notifications", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        text = "Task completions, approvals & device alerts",
+                        text = "Task completions, approvals & device alerts (periodic background sync ~15m+)",
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
@@ -65,7 +68,7 @@ fun NotificationsScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = "Allow system notifications to receive task approval and device alerts when Jarvis is backgrounded.",
+                            text = "Allow system notifications to receive task approval and device alerts during periodic background sync.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -112,23 +115,48 @@ fun NotificationsScreen(
                     notif.severity == "warning" -> JarvisColors.PrimaryGold
                     else -> JarvisColors.SecondaryTeal
                 }
+                val targetHint = when {
+                    !notif.taskId.isNullOrBlank() -> "Tap to open task"
+                    !notif.deviceId.isNullOrBlank() -> "Tap to inspect device"
+                    !isRead -> "Tap to mark read"
+                    else -> "Read"
+                }
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenNotification(notif) },
                     shape = RoundedCornerShape(10.dp),
                     colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceCard),
                     border = BorderStroke(1.dp, borderColor)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = notif.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (isRead) JarvisColors.TextMuted else JarvisColors.TextPrimary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = notif.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (isRead) JarvisColors.TextMuted else JarvisColors.TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (isRead) "READ" else "UNREAD",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isRead) JarvisColors.TextMuted else JarvisColors.PrimaryGold
+                            )
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = notif.body,
                             style = MaterialTheme.typography.bodyMedium,
                             color = JarvisColors.TextMuted
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = targetHint,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = JarvisColors.TertiaryIce
                         )
                     }
                 }

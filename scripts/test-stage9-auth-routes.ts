@@ -43,10 +43,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promis
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    return new Response(JSON.stringify({ users: [{ localId: uid }] }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({ users: [{ localId: uid, emailVerified: true, disabled: false }] }),
+      {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
   }
   return realFetch(input, init);
 }) as typeof fetch;
@@ -373,7 +376,7 @@ async function main() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          message: 'what time is it?',
+          message: 'what is the time?',
           source: 'android',
         }),
       });

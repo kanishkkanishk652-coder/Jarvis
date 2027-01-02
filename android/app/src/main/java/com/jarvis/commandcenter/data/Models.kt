@@ -43,25 +43,25 @@ enum class CloudTaskType(
     DESKTOP_SKILL_RUN(
         "desktop.skill_run",
         "Run Learned Skill",
-        """{"skillId":"","goal":""}""",
+        """{"skillId":"","params":{}}""",
         true
     ),
     BROWSER_NAVIGATE(
         "browser.navigate",
         "Open URL in Browser",
-        """{"url":"https://"}""",
+        """{"url":"https://example.com"}""",
         true
     ),
     BROWSER_ACTION(
         "browser.action",
         "Browser Action",
-        """{"action":"inspect"}""",
+        """{"action":"snapshot","targetLabel":"Active tab"}""",
         true
     ),
     DESKTOP_ACTION_BATCH(
         "desktop.action_batch",
         "Desktop Action Batch",
-        """{"goal":"","steps":[]}""",
+        """{"actions":[{"type":"wait","waitMs":400,"targetLabel":"Status wait"}]}""",
         true
     )
 }
@@ -111,7 +111,9 @@ data class SupervisorTaskRecord(
     val paused: Boolean,
     val cancellable: Boolean,
     val error: String?,
-    val startedAtMs: Long
+    val startedAtMs: Long,
+    val updatedAtMs: Long = 0L,
+    val completedAtMs: Long? = null
 )
 
 data class JarvisNotificationItem(
@@ -132,8 +134,49 @@ data class IntelligenceStatusSnapshot(
     val learnedSkillsCount: Int = 0,
     val totalRequests: Int = 0,
     val estimatedTokensSaved: Long = 0,
+    val sessionFailures: Int = 0,
+    val providerSwitches: Int = 0,
+    val avgLatencyMs: Int = 0,
+    val activeTasksCount: Int = 0,
     val webSearchConfigured: Boolean = false,
     val geminiLiveReady: Boolean = false
+)
+
+data class ProviderSlotStatus(
+    val slot: String,
+    val label: String,
+    val configured: Boolean,
+    val status: String,
+    val source: String,
+    val maskedKey: String?,
+    val model: String,
+    val defaultModel: String,
+    val baseUrl: String? = null,
+    val lastError: String? = null,
+    val note: String? = null
+)
+
+data class ProvidersStatusPayload(
+    val vaultMode: String = "local-encrypted",
+    val activeTextProvider: String = "auto",
+    val secondaryTextProvider: String = "none",
+    val tertiaryTextProvider: String = "none",
+    val freeOnlyMode: Boolean = false,
+    val effectiveTextProvider: String? = null,
+    val effectiveTextModel: String? = null,
+    val aiConfigured: Boolean = false,
+    val geminiLiveReady: Boolean = false,
+    val geminiStatus: String = "missing",
+    val webSearchConfigured: Boolean = false,
+    val envFallbackAllowed: Boolean = true,
+    val providers: List<ProviderSlotStatus> = emptyList()
+)
+
+data class FcmRegistrationResult(
+    val pushRegistered: Boolean,
+    val rotated: Boolean,
+    val updatedAtMs: Long,
+    val dispatchConfigured: Boolean
 )
 
 data class AndroidOverviewPayload(
@@ -143,13 +186,40 @@ data class AndroidOverviewPayload(
     val supervisorTasks: List<SupervisorTaskRecord>,
     val supervisorHistory: List<SupervisorTaskRecord>,
     val notifications: List<JarvisNotificationItem>,
-    val intelligence: IntelligenceStatusSnapshot
+    val intelligence: IntelligenceStatusSnapshot,
+    val providers: ProvidersStatusPayload = ProvidersStatusPayload(),
+    val pushDispatchConfigured: Boolean = false,
+    val pushRegisteredDeviceIds: List<String> = emptyList()
 )
 
 data class ChatCitation(
     val title: String,
     val url: String,
     val domain: String? = null
+)
+
+data class ChatProposedAction(
+    val name: String,
+    val argsSummary: String,
+    val rawArgsJson: String = "{}"
+)
+
+data class ChatControlIntentMetadata(
+    val intent: String,
+    val confidence: String? = null,
+    val matchedPhrase: String? = null
+)
+
+data class ChatStreamDoneMetadata(
+    val provider: String? = null,
+    val model: String? = null,
+    val planKind: String? = null,
+    val complexity: String? = null,
+    val rollingSummary: String? = null,
+    val actions: List<ChatProposedAction> = emptyList(),
+    val controlIntent: ChatControlIntentMetadata? = null,
+    val tasks: List<SupervisorTaskRecord> = emptyList(),
+    val citations: List<ChatCitation> = emptyList()
 )
 
 data class ChatMessageItem(
@@ -161,17 +231,22 @@ data class ChatMessageItem(
     val isStreaming: Boolean = false,
     val provider: String? = null,
     val model: String? = null,
+    val planKind: String? = null,
+    val complexity: String? = null,
     val citations: List<ChatCitation> = emptyList(),
+    val actions: List<ChatProposedAction> = emptyList(),
+    val controlIntent: ChatControlIntentMetadata? = null,
+    val tasks: List<SupervisorTaskRecord> = emptyList(),
     val errorMessage: String? = null
 )
 
 data class JarvisUserSettings(
     val persona: String = "jarvis",
-    val voiceName: String = "Kore",
+    val voiceName: String = "Charon",
     val captureMode: String = "Push-to-Talk",
     val spokenReplies: Boolean = true,
     val focusShield: Boolean = false,
-    val language: String = "en-US",
+    val language: String = "en-IN",
     val humorStyle: String = "classic",
     val memoryLearningPaused: Boolean = false,
     val micSensitivity: Int = 72,

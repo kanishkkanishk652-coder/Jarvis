@@ -6,9 +6,14 @@ use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::control_plane_broker::{
-    execute_control_plane_request, ControlPlaneBrokerRequest, ControlPlaneBrokerResponse,
+    execute_control_plane_request, parse_and_validate_api_base_url, send_winhttp_request,
+    ControlPlaneBrokerRequest, ControlPlaneBrokerResponse, ParsedApiOrigin,
 };
-use crate::device_vault::{delete_device_credential, get_vault_status, VaultStatusResponse};
+use crate::device_vault::{
+    delete_bridge_pairing_token, delete_device_credential, get_bridge_vault_status,
+    get_vault_status, load_bridge_pairing_token, store_bridge_pairing_token,
+    validate_pairing_token, BridgeVaultStatusResponse, VaultStatusResponse,
+};
 use crate::ipc_protocol::{
     validate_action_batch, verify_ipc_mac_v2, IpcCallAuth, IpcSessionAuth, NativePerceptionEvent,
     ReplayGuard, ALLOWED_IPC_COMMANDS, IPC_PROTOCOL_VERSION, IPC_REPLAY_WINDOW_MS,
@@ -881,3 +886,406 @@ pub fn jarvis_desktop_worker_stop(
     state.verify_authenticated_call("worker_stop", request.auth.as_ref(), "worker_stop|")?;
     Ok(state.worker.stop_managed_worker())
 }
+
+/// Strictly validates local Desktop Hands bridge URL.
+/// Must be loopback (127.0.0.1 or localhost), HTTP, port 1024..=65535, with no path traversal.
+pub fn validate_bridge_url(raw: &str) -> Result<ParsedApiOrigin, String> {
+    let origin = parse_and_validate_api_base_url(raw)?;
+    if origin.scheme_https {
+        return Err("Bridge URL must use local HTTP loopback (http://127.0.0.1:<port>).".to_string());
+    }
+    let lower_host = origin.host.to_ascii_lowercase();
+    if lower_host != "127.0.0.1" && lower_host != "localhost" && lower_host != "[::1]" {
+        return Err("Bridge URL host must be 127.0.0.1 or localhost.".to_string());
+    }
+    if origin.port < 1024 {
+        return Err("Bridge port must be in range 1024-65535.".to_string());
+    }
+    Ok(origin)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgeStatusRequest {
+    pub bridge_url: Option<String>,
+    pub auth: Option<IpcCallAuth>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgeStatusResponse {
+    pub vault_available: bool,
+    pub has_token: bool,
+    pub connected: bool,
+    pub bridge_url: Option<String>,
+    pub bridge_version: Option<String>,
+    pub os: Option<String>,
+    pub platform: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgePairRequest {
+    pub bridge_url: String,
+    pub token: String,
+    pub auth: Option<IpcCallAuth>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgePairResponse {
+    pub success: bool,
+    pub bridge_url: String,
+    pub bridge_version: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgeUnpairRequest {
+    pub auth: Option<IpcCallAuth>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgeUnpairResponse {
+    pub success: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgeRotateRequest {
+    pub bridge_url: String,
+    pub auth: Option<IpcCallAuth>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgeRotateResponse {
+    pub success: bool,
+    pub previous_token_valid_until: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgeExecuteRequest {
+    pub bridge_url: String,
+    pub endpoint: String,
+    pub payload: Option<Value>,
+    pub auth: Option<IpcCallAuth>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeBridgeExecuteResponse {
+    pub ok: bool,
+    pub status: u16,
+    pub data: Option<Value>,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+pub fn jarvis_desktop_bridge_status(
+    state: tauri::State<'_, DesktopHostState>,
+    request: NativeBridgeStatusRequest,
+) -> Result<NativeBridgeStatusResponse, String> {
+    let bridge_url_norm = request.bridge_url.as_deref().unwrap_or("").trim();
+    let digest = format!("bridge_status|{}", bridge_url_norm);
+    state.verify_authenticated_call("bridge_status", request.auth.as_ref(), &digest)?;
+
+    let vault_status = get_bridge_vault_status();
+    if !vault_status.has_token || bridge_url_norm.is_empty() {
+        return Ok(NativeBridgeStatusResponse {
+            vault_available: vault_status.available,
+            has_token: vault_status.has_token,
+            connected: false,
+            bridge_url: if bridge_url_norm.is_empty() {
+                None
+            } else {
+                Some(bridge_url_norm.to_string())
+            },
+            bridge_version: None,
+            os: None,
+            platform: None,
+            error: vault_status.error,
+        });
+    }
+
+    let origin = match validate_bridge_url(bridge_url_norm) {
+        Ok(o) => o,
+        Err(e) => {
+            return Ok(NativeBridgeStatusResponse {
+                vault_available: vault_status.available,
+                has_token: true,
+                connected: false,
+                bridge_url: Some(bridge_url_norm.to_string()),
+                bridge_version: None,
+                os: None,
+                platform: None,
+                error: Some(e),
+            });
+        }
+    };
+
+    let token = match load_bridge_pairing_token() {
+        Ok(t) => t,
+        Err(e) => {
+            return Ok(NativeBridgeStatusResponse {
+                vault_available: vault_status.available,
+                has_token: false,
+                connected: false,
+                bridge_url: Some(bridge_url_norm.to_string()),
+                bridge_version: None,
+                os: None,
+                platform: None,
+                error: Some(e),
+            });
+        }
+    };
+
+    let headers = format!(
+        "Authorization: Bearer {}\r\nAccept: application/json\r\nOrigin: http://127.0.0.1\r\n",
+        token.as_str()
+    );
+    drop(token);
+
+    match send_winhttp_request(&origin, "GET", "/health", &headers, None) {
+        Ok((status, body)) if status == 200 => {
+            let json_val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let version = json_val
+                .get("version")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let os = json_val
+                .get("os")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let platform = json_val
+                .get("platform")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            Ok(NativeBridgeStatusResponse {
+                vault_available: true,
+                has_token: true,
+                connected: true,
+                bridge_url: Some(bridge_url_norm.to_string()),
+                bridge_version: version,
+                os,
+                platform,
+                error: None,
+            })
+        }
+        Ok((status, _)) => Ok(NativeBridgeStatusResponse {
+            vault_available: true,
+            has_token: true,
+            connected: false,
+            bridge_url: Some(bridge_url_norm.to_string()),
+            bridge_version: None,
+            os: None,
+            platform: None,
+            error: Some(format!("Bridge health probe returned HTTP status {}.", status)),
+        }),
+        Err(err) => Ok(NativeBridgeStatusResponse {
+            vault_available: true,
+            has_token: true,
+            connected: false,
+            bridge_url: Some(bridge_url_norm.to_string()),
+            bridge_version: None,
+            os: None,
+            platform: None,
+            error: Some(err),
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn jarvis_desktop_bridge_pair(
+    state: tauri::State<'_, DesktopHostState>,
+    request: NativeBridgePairRequest,
+) -> Result<NativeBridgePairResponse, String> {
+    let bridge_url_norm = request.bridge_url.trim();
+    let digest = format!("bridge_pair|{}", bridge_url_norm);
+    state.verify_authenticated_call("bridge_pair", request.auth.as_ref(), &digest)?;
+
+    let origin = validate_bridge_url(bridge_url_norm)?;
+    validate_pairing_token(&request.token)?;
+
+    // Verify pairing against bridge /health
+    let headers = format!(
+        "Authorization: Bearer {}\r\nAccept: application/json\r\nOrigin: http://127.0.0.1\r\n",
+        request.token.trim()
+    );
+    let (status, body) = send_winhttp_request(&origin, "GET", "/health", &headers, None)
+        .map_err(|e| format!("Failed to connect to local Desktop Hands bridge: {}", e))?;
+    if status != 200 {
+        return Err(format!(
+            "Desktop Hands bridge pairing rejected (HTTP status {}). Check token.",
+            status
+        ));
+    }
+
+    let json_val: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let version = json_val
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    store_bridge_pairing_token(&request.token)?;
+
+    Ok(NativeBridgePairResponse {
+        success: true,
+        bridge_url: bridge_url_norm.to_string(),
+        bridge_version: version,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub fn jarvis_desktop_bridge_unpair(
+    state: tauri::State<'_, DesktopHostState>,
+    request: NativeBridgeUnpairRequest,
+) -> Result<NativeBridgeUnpairResponse, String> {
+    state.verify_authenticated_call("bridge_unpair", request.auth.as_ref(), "bridge_unpair|")?;
+    match delete_bridge_pairing_token() {
+        Ok(_) => Ok(NativeBridgeUnpairResponse {
+            success: true,
+            error: None,
+        }),
+        Err(e) => Ok(NativeBridgeUnpairResponse {
+            success: false,
+            error: Some(e),
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn jarvis_desktop_bridge_rotate(
+    state: tauri::State<'_, DesktopHostState>,
+    request: NativeBridgeRotateRequest,
+) -> Result<NativeBridgeRotateResponse, String> {
+    let bridge_url_norm = request.bridge_url.trim();
+    let digest = format!("bridge_rotate|{}", bridge_url_norm);
+    state.verify_authenticated_call("bridge_rotate", request.auth.as_ref(), &digest)?;
+
+    let origin = validate_bridge_url(bridge_url_norm)?;
+    let current_token = load_bridge_pairing_token()?;
+
+    let headers = format!(
+        "Authorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\nOrigin: http://127.0.0.1\r\n",
+        current_token.as_str()
+    );
+    drop(current_token);
+
+    let (status, body) = send_winhttp_request(
+        &origin,
+        "POST",
+        "/api/token/rotate",
+        &headers,
+        Some(b"{}"),
+    )
+    .map_err(|e| format!("Desktop Hands token rotation call failed: {}", e))?;
+    if status != 200 {
+        return Err(format!(
+            "Desktop Hands token rotation rejected by bridge (HTTP {}).",
+            status
+        ));
+    }
+
+    let val: Value = serde_json::from_str(&body)
+        .map_err(|_| "Invalid JSON received from bridge token rotation.".to_string())?;
+    let new_token = val
+        .get("token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Bridge response missing rotated token field.".to_string())?;
+
+    store_bridge_pairing_token(new_token)?;
+    let previous_until = val.get("previousTokenValidUntil").and_then(|v| v.as_f64());
+
+    Ok(NativeBridgeRotateResponse {
+        success: true,
+        previous_token_valid_until: previous_until,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub fn jarvis_desktop_bridge_execute(
+    state: tauri::State<'_, DesktopHostState>,
+    request: NativeBridgeExecuteRequest,
+) -> Result<NativeBridgeExecuteResponse, String> {
+    if *state.halted.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Err("Desktop host execution is halted by emergency kill switch.".to_string());
+    }
+
+    let bridge_url_norm = request.bridge_url.trim();
+    let endpoint_norm = request.endpoint.trim();
+    let digest = format!("bridge_execute|{}|{}", bridge_url_norm, endpoint_norm);
+    state.verify_authenticated_call("bridge_execute", request.auth.as_ref(), &digest)?;
+
+    let origin = validate_bridge_url(bridge_url_norm)?;
+
+    // Endpoint allowlist
+    let allowed_endpoints = [
+        "/action",
+        "/actions_batch",
+        "/capture_screen",
+        "/health",
+        "/window_info",
+    ];
+    if !allowed_endpoints.contains(&endpoint_norm) {
+        return Err(format!(
+            "Bridge endpoint '{}' is not allow-listed.",
+            endpoint_norm
+        ));
+    }
+
+    if endpoint_norm == "/actions_batch" {
+        if let Some(payload) = &request.payload {
+            if let Some(actions) = payload.get("actions").and_then(|a| a.as_array()) {
+                validate_action_batch(actions)?;
+            }
+        }
+    }
+
+    let token = load_bridge_pairing_token()?;
+    let headers = format!(
+        "Authorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\nOrigin: http://127.0.0.1\r\n",
+        token.as_str()
+    );
+    drop(token);
+
+    let body_bytes = request
+        .payload
+        .as_ref()
+        .map(|p| serde_json::to_vec(p).unwrap_or_default());
+
+    let (status, resp_body) = send_winhttp_request(
+        &origin,
+        if endpoint_norm == "/health" {
+            "GET"
+        } else {
+            "POST"
+        },
+        endpoint_norm,
+        &headers,
+        body_bytes.as_deref(),
+    )
+    .map_err(|e| format!("Bridge broker call failed: {}", e))?;
+
+    let parsed: Option<Value> = serde_json::from_str(&resp_body).ok();
+
+    Ok(NativeBridgeExecuteResponse {
+        ok: status >= 200 && status < 300,
+        status,
+        data: parsed,
+        error: if status >= 200 && status < 300 {
+            None
+        } else {
+            Some(format!("Bridge returned HTTP error {}.", status))
+        },
+    })
+}
+

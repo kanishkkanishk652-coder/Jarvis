@@ -37,6 +37,7 @@ import type {
   CloudTaskRecord,
   ControlPlaneDeploymentStatus,
   CreateCloudTaskRequest,
+  DeviceCapability,
   DeviceRegistrationResult,
   FirestoreCloudTaskDoc,
   FirestoreDeviceDoc,
@@ -381,7 +382,12 @@ export function subscribeUserCloudTasks(
 
 export interface CloudTaskTransport {
   listQueuedTasks(targetDeviceId: string): Promise<CloudTaskRecord[]>;
-  updatePresence(deviceId: string, deviceCredential: string, online: boolean): Promise<void>;
+  updatePresence(
+    deviceId: string,
+    deviceCredential: string,
+    online: boolean,
+    capabilities?: DeviceCapability[]
+  ): Promise<void>;
   claimTask(taskId: string, deviceId: string, deviceCredential: string, leaseDurationMs: number): Promise<CloudTaskClaimResult>;
   renewLease(
     taskId: string,
@@ -406,8 +412,12 @@ export interface CloudTaskTransport {
 export const defaultCloudTaskTransport: CloudTaskTransport = {
   listQueuedTasks: (targetDeviceId) =>
     listCloudTasks({ targetDeviceId, state: 'QUEUED', limit: 10 }),
-  updatePresence: async (deviceId, deviceCredential, online) => {
-    await updateControlPlanePresence(deviceId, { deviceCredential, online });
+  updatePresence: async (deviceId, deviceCredential, online, capabilities) => {
+    await updateControlPlanePresence(deviceId, {
+      deviceCredential,
+      online,
+      ...(capabilities ? { capabilities } : {}),
+    });
   },
   claimTask: (taskId, deviceId, deviceCredential, leaseDurationMs) =>
     claimCloudTask(taskId, { deviceId, deviceCredential, leaseDurationMs }),
@@ -547,8 +557,10 @@ export function createNativeControlPlaneTransport(opts: {
       const tasks = Array.isArray(res.data?.tasks) ? (res.data!.tasks as CloudTaskRecord[]) : [];
       return tasks.filter((t) => t.targetDeviceId === targetDeviceId);
     },
-    async updatePresence(_deviceId, _deviceCredential, online) {
-      await invokeBroker('update_presence', { body: { online } });
+    async updatePresence(_deviceId, _deviceCredential, online, capabilities) {
+      await invokeBroker('update_presence', {
+        body: capabilities ? { online, capabilities } : { online },
+      });
     },
     async claimTask(taskId, deviceId, _deviceCredential, leaseDurationMs) {
       const res = await invokeBroker('claim_task', {
@@ -752,6 +764,7 @@ export async function executeClaimedCloudTaskLocally(opts: {
 export interface CloudTaskReceiverOptions {
   deviceId: string;
   deviceCredential: string;
+  capabilities?: DeviceCapability[];
   requestLocalApproval: (task: CloudTaskRecord) => Promise<boolean>;
   runLocalTask: (
     task: CloudTaskRecord,
@@ -787,12 +800,26 @@ export class CloudTaskReceiver {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private consecutiveErrors = 0;
+  private capabilities?: DeviceCapability[];
 
   constructor(opts: CloudTaskReceiverOptions) {
     this.opts = opts;
     this.transport = opts.transport ?? defaultCloudTaskTransport;
     this.baseIntervalMs = Math.max(50, opts.pollIntervalMs ?? 5_000);
     this.maxBackoffMs = Math.max(this.baseIntervalMs, opts.maxBackoffMs ?? 30_000);
+    this.capabilities = opts.capabilities ? [...opts.capabilities] : undefined;
+  }
+
+  setCapabilities(capabilities: DeviceCapability[]): void {
+    const next = [...capabilities];
+    const prevKey = this.capabilities ? this.capabilities.slice().sort().join(',') : '';
+    const nextKey = next.slice().sort().join(',');
+    this.capabilities = next;
+    if (this.running && prevKey !== nextKey) {
+      void this.transport
+        .updatePresence(this.opts.deviceId, this.opts.deviceCredential, true, this.capabilities)
+        .catch(() => undefined);
+    }
   }
 
   start(): void {
@@ -851,7 +878,12 @@ export class CloudTaskReceiver {
   async tick(): Promise<void> {
     if (!this.running) return;
     try {
-      await this.transport.updatePresence(this.opts.deviceId, this.opts.deviceCredential, true);
+      await this.transport.updatePresence(
+        this.opts.deviceId,
+        this.opts.deviceCredential,
+        true,
+        this.capabilities
+      );
       const queued = await this.transport.listQueuedTasks(this.opts.deviceId);
       this.consecutiveErrors = 0;
       this.emitStatus(true);

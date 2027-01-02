@@ -52,8 +52,43 @@ impl ZeroizingCredential {
         Ok(Self(raw))
     }
 
+    pub fn from_bridge_token_vec(mut raw: Vec<u8>) -> Result<Self, String> {
+        while raw.last().is_some_and(|b| b.is_ascii_whitespace()) {
+            let last = raw.len() - 1;
+            unsafe {
+                std::ptr::write_volatile(&mut raw[last], 0);
+            }
+            raw.pop();
+        }
+        let invalid_reason: Option<&'static str> = match std::str::from_utf8(&raw) {
+            Err(_) => Some("Stored bridge pairing token is not valid UTF-8."),
+            Ok(s) if s.len() < 16 || s.len() > 256 => {
+                Some("Stored bridge pairing token length must be between 16 and 256 characters.")
+            }
+            Ok(s)
+                if !s.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || b == b'-'
+                        || b == b'_'
+                        || b == b'.'
+                        || b == b'='
+                        || b == b'+'
+                        || b == b'/'
+                }) =>
+            {
+                Some("Stored bridge pairing token contains illegal characters.")
+            }
+            Ok(_) => None,
+        };
+        if let Some(reason) = invalid_reason {
+            zeroize_bytes(&mut raw);
+            return Err(reason.to_string());
+        }
+        Ok(Self(raw))
+    }
+
     pub fn as_str(&self) -> &str {
-        // Validated in `from_vec`
+        // Validated in `from_vec` or `from_bridge_token_vec`
         std::str::from_utf8(&self.0).unwrap_or("")
     }
 }
@@ -115,6 +150,41 @@ pub fn device_vault_entropy(device_id: &str) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// Validates bridge pairing tokens strictly before native DPAPI storage or broker use.
+pub fn validate_pairing_token(token: &str) -> Result<String, String> {
+    let trimmed = token.trim();
+    if trimmed.len() < 16 || trimmed.len() > 256 {
+        return Err("Bridge pairing token length must be between 16 and 256 characters.".to_string());
+    }
+    if !trimmed.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || b == b'-'
+            || b == b'_'
+            || b == b'.'
+            || b == b'='
+            || b == b'+'
+            || b == b'/'
+    }) {
+        return Err("Bridge pairing token contains illegal characters.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Derives a deterministic DPAPI filename for the local Desktop Hands bridge pairing token.
+pub fn bridge_vault_filename() -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"jarvis-bridge-vault-file-v1");
+    format!("{}.dpapi", hex::encode(hasher.finalize()))
+}
+
+/// Derives deterministic DPAPI entropy for the local Desktop Hands bridge pairing token.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn bridge_vault_entropy() -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"jarvis-bridge-pairing-vault-v1");
+    hasher.finalize().into()
+}
+
 /// Scrubs any `dc_<token>` substring from text before returning errors/data to JS or logs.
 pub fn scrub_device_credentials(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -159,6 +229,16 @@ fn resolve_vault_path(device_id: &str) -> Result<PathBuf, String> {
     let target = dir.join(device_vault_filename(&safe_id));
     if target.parent() != Some(dir.as_path()) {
         return Err("Vault path confinement check failed.".to_string());
+    }
+    Ok(target)
+}
+
+#[cfg(windows)]
+fn resolve_bridge_vault_path() -> Result<PathBuf, String> {
+    let dir = resolve_vault_dir()?;
+    let target = dir.join(bridge_vault_filename());
+    if target.parent() != Some(dir.as_path()) {
+        return Err("Bridge vault path confinement check failed.".to_string());
     }
     Ok(target)
 }
@@ -395,6 +475,127 @@ pub fn get_vault_status(device_id: &str) -> VaultStatusResponse {
     }
 }
 
+#[cfg(windows)]
+pub fn store_bridge_pairing_token(raw_token: &str) -> Result<(), String> {
+    use std::io::Write;
+    let safe_token = validate_pairing_token(raw_token)?;
+    let mut token_bytes = safe_token.as_bytes().to_vec();
+    let validated = ZeroizingCredential::from_bridge_token_vec(std::mem::take(&mut token_bytes))?;
+    let entropy = bridge_vault_entropy();
+    let encrypted = dpapi_protect_current_user(validated.as_str().as_bytes(), &entropy)?;
+    drop(validated);
+
+    let target = resolve_bridge_vault_path()?;
+    let tmp = target.with_extension("dpapi.tmp");
+    let write_res = (|| -> Result<(), String> {
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|_| "Failed to create temporary DPAPI bridge vault file.".to_string())?;
+        f.write_all(&encrypted)
+            .map_err(|_| "Failed to write DPAPI bridge vault file.".to_string())?;
+        f.sync_all()
+            .map_err(|_| "Failed to flush DPAPI bridge vault file.".to_string())?;
+        drop(f);
+        if let Err(_) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&target);
+            std::fs::rename(&tmp, &target)
+                .map_err(|_| "Failed to finalize DPAPI bridge vault file.".to_string())?;
+        }
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res
+}
+
+#[cfg(not(windows))]
+pub fn store_bridge_pairing_token(_raw_token: &str) -> Result<(), String> {
+    Err("Native Windows DPAPI secure storage is only available on Windows 10/11.".to_string())
+}
+
+#[cfg(windows)]
+pub fn load_bridge_pairing_token() -> Result<ZeroizingCredential, String> {
+    let target = resolve_bridge_vault_path()?;
+    if !target.exists() {
+        return Err("No native bridge pairing token stored.".to_string());
+    }
+    let encrypted = std::fs::read(&target)
+        .map_err(|_| "Failed to read native DPAPI bridge vault file.".to_string())?;
+    let entropy = bridge_vault_entropy();
+    let plain = dpapi_unprotect_current_user(&encrypted, &entropy)?;
+    ZeroizingCredential::from_bridge_token_vec(plain)
+}
+
+#[cfg(not(windows))]
+pub fn load_bridge_pairing_token() -> Result<ZeroizingCredential, String> {
+    Err("Native Windows DPAPI secure storage is only available on Windows 10/11.".to_string())
+}
+
+#[cfg(windows)]
+pub fn delete_bridge_pairing_token() -> Result<bool, String> {
+    let target = resolve_bridge_vault_path()?;
+    if !target.exists() {
+        return Ok(false);
+    }
+    if let Ok(meta) = std::fs::metadata(&target) {
+        let len = (meta.len() as usize).min(65_536);
+        if len > 0 {
+            let zeros = vec![0u8; len];
+            let _ = std::fs::write(&target, &zeros);
+        }
+    }
+    std::fs::remove_file(&target)
+        .map_err(|_| "Failed to delete native DPAPI bridge vault file.".to_string())?;
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+pub fn delete_bridge_pairing_token() -> Result<bool, String> {
+    Err("Native Windows DPAPI secure storage is only available on Windows 10/11.".to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeVaultStatusResponse {
+    pub available: bool,
+    pub backend: String,
+    pub has_token: bool,
+    pub error: Option<String>,
+}
+
+pub fn get_bridge_vault_status() -> BridgeVaultStatusResponse {
+    #[cfg(windows)]
+    {
+        match resolve_bridge_vault_path() {
+            Ok(path) => BridgeVaultStatusResponse {
+                available: true,
+                backend: "windows_dpapi_current_user".to_string(),
+                has_token: path.is_file(),
+                error: None,
+            },
+            Err(err) => BridgeVaultStatusResponse {
+                available: false,
+                backend: "windows_dpapi_current_user".to_string(),
+                has_token: false,
+                error: Some(err),
+            },
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        BridgeVaultStatusResponse {
+            available: false,
+            backend: "unavailable_non_windows".to_string(),
+            has_token: false,
+            error: Some(
+                "Native Windows DPAPI secure storage is only available on Windows 10/11."
+                    .to_string(),
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,4 +681,33 @@ mod tests {
         assert!(!get_vault_status(dev_id).has_credential);
         assert!(load_device_credential(dev_id).is_err());
     }
+
+    #[test]
+    fn validates_pairing_tokens() {
+        assert!(validate_pairing_token("jarvis_bridge_valid_token_123456").is_ok());
+        assert!(validate_pairing_token("short").is_err());
+        assert!(validate_pairing_token("token with spaces 123456").is_err());
+        assert!(validate_pairing_token("token_with.valid+chars=123456").is_ok());
+    }
+
+    #[test]
+    fn bridge_vault_filename_is_deterministic_sha256() {
+        let f1 = bridge_vault_filename();
+        let f2 = bridge_vault_filename();
+        assert_eq!(f1, f2);
+        assert!(f1.ends_with(".dpapi"));
+        assert_eq!(f1.len(), 70);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn bridge_vault_fails_closed_on_non_windows() {
+        assert!(store_bridge_pairing_token("token12345678901234").is_err());
+        assert!(load_bridge_pairing_token().is_err());
+        assert!(delete_bridge_pairing_token().is_err());
+        let st = get_bridge_vault_status();
+        assert!(!st.available);
+        assert!(!st.has_token);
+    }
 }
+

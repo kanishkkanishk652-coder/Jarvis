@@ -11,7 +11,9 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx scripts/test-ai-core.ts && tsx scripts/test-skill-engine.ts && tsx scripts/test-audit-fixes.ts"
+    "test": "tsx scripts/test-ai-core.ts && tsx scripts/test-skill-engine.ts && tsx scripts/test-audit-fixes.ts",
+    "test:stage10": "tsx scripts/test-stage10-2-admin-ops.ts && tsx scripts/test-stage10-3-hands-and-pairing.ts && JARVIS_LEGACY_OWNER_ID=fb:test_owner_uid tsx scripts/test-stage10-4-unified-hands.ts && tsx scripts/test-stage10-5-ai-admin.ts && tsx scripts/test-stage10-6-self-extension.ts && tsx scripts/test-stage10-7-communication.ts",
+    "test:python": "python3 scripts/test-hands-bridge.py"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

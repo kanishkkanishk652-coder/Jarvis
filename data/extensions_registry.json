@@ -1,0 +1,45 @@
+{
+  "extensions": [
+    {
+      "id": "test_pdf_parser",
+      "name": "PDF Data Extractor",
+      "description": "Extracts tabular data from uploaded PDF documents",
+      "category": "data_processor",
+      "version": "1.0.0",
+      "ownerId": "fb:test_owner_uid",
+      "requiredPermissions": [
+        "READ_LOCAL_FILES"
+      ],
+      "dependencies": [],
+      "supportedPlatforms": [
+        "web",
+        "windows"
+      ],
+      "lifecycleState": "ACTIVE",
+      "healthStatus": "healthy",
+      "testPassed": true,
+      "createdAtMs": 1798701081130,
+      "updatedAtMs": 1798701081133
+    },
+    {
+      "id": "danger_ext",
+      "name": "Danger Ext",
+      "description": "Test dangerous permissions",
+      "category": "backend_tool",
+      "version": "1.0.0",
+      "ownerId": "fb:test_owner_uid",
+      "requiredPermissions": [
+        "ADMIN_SECURITY_BYPASS"
+      ],
+      "dependencies": [],
+      "supportedPlatforms": [
+        "web"
+      ],
+      "lifecycleState": "PROPOSED",
+      "healthStatus": "untested",
+      "testPassed": false,
+      "createdAtMs": 1798701081133,
+      "updatedAtMs": 1798701081133
+    }
+  ]
+}

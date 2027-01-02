@@ -2,13 +2,16 @@ export type BriefingTab = 'schedule' | 'comms';
 export type TaskFilter = 'all' | 'open' | 'done';
 export type CaptureMode = 'Wake "Jarvis"' | 'Push-to-Talk' | 'Whisper Mode';
 export type NavSection =
-  | 'neural-core'
-  | 'desktop-hands'
-  | 'briefing'
-  | 'voice-gesture-config'
-  | 'task-manager'
-  | 'work-hub'
-  | 'website-studio';
+  | 'overview'
+  | 'assistant'
+  | 'computer-control'
+  | 'devices'
+  | 'social-studio'
+  | 'workspace'
+  | 'communication'
+  | 'automation'
+  | 'notifications'
+  | 'settings';
 export type TtsVoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
 export type AssistantPersonaId = 'jarvis' | 'ultron' | 'friday' | 'kanishk';
 export type HumorStyle = 'classic' | 'witty' | 'sarcastic' | 'playful';
@@ -156,6 +159,7 @@ export interface ProviderDiagnosticsSnapshot {
   inputTokens: number;
   outputTokens: number;
   reasoningTokens: number;
+  cachedTokens?: number;
   actualTokenRequests: number;
   estimatedTokenRequests: number;
   lastReturnedModel: string | null;
@@ -171,6 +175,7 @@ export interface TelemetrySummary {
     inputTokens: number;
     outputTokens: number;
     reasoningTokens: number;
+    cachedTokens?: number;
     actualUsageRequests: number;
     estimatedUsageRequests: number;
     avgLatencyMs: number;
@@ -189,6 +194,7 @@ export interface TelemetrySummary {
     inputTokens: number;
     outputTokens: number;
     reasoningTokens: number;
+    cachedTokens?: number;
     failedRequests: number;
     emptyResponses: number;
     rateLimitEvents: number;
@@ -213,7 +219,7 @@ export interface ProviderSlotPublicStatus {
   label: string;
   configured: boolean;
   status: ProviderHealthState;
-  source: 'vault' | 'session' | 'env' | 'none';
+  source: 'vault' | 'account' | 'session' | 'env' | 'none';
   maskedKey: string | null;
   model: string;
   defaultModel: string;
@@ -229,7 +235,7 @@ export interface ProviderSlotPublicStatus {
 }
 
 export interface PublicProvidersStatus {
-  vaultMode: 'local-encrypted' | 'session-isolated';
+  vaultMode: 'local-encrypted' | 'account-encrypted' | 'session-isolated';
   activeTextProvider: TextProviderId | 'auto';
   secondaryTextProvider?: TextProviderId | 'none';
   tertiaryTextProvider?: TextProviderId | 'none';

@@ -46,7 +46,11 @@ fun TasksScreen(
     onSubmitTask: (String, CloudTaskType, String) -> Unit,
     onCancelCloudTask: (String) -> Unit,
     onCancelSupervisorTask: (String) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onConfirmAndroidHands: () -> Unit = {},
+    onCancelAndroidHands: () -> Unit = {},
+    onStopScreenCapture: () -> Unit = {}
 ) {
     val windowsDevices = state.devices.filter { it.status == "active" && it.deviceType == "windows" }
     var selectedDeviceId by rememberSaveable { mutableStateOf("") }
@@ -70,12 +74,68 @@ fun TasksScreen(
                 Column {
                     Text(text = "Task Centre", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        text = "TaskSupervisor & Stage 7 Windows dispatch",
+                        text = "TaskSupervisor, Android Hands & Stage 7 Windows dispatch",
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
                 OutlinedButton(onClick = onRefresh, modifier = Modifier.height(44.dp)) {
                     Text("Refresh", color = JarvisColors.TertiaryIce)
+                }
+            }
+        }
+
+        item {
+            val ah = state.androidHandsState
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceCard),
+                border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Android Hands & Screen Perception (This Phone)",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = if (ah.serviceEnabled) {
+                            "Accessibility Service: Enabled · Screen Capture: ${if (ah.screenCaptureAuthorized) "Active" else "Off"}"
+                        } else {
+                            "Accessibility Service: Disabled. Enable manually in Android Settings only if you want local navigation, taps, and privacy-filtered screen reading. Password/OTP fields and FLAG_SECURE screens are strictly blocked."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ah.serviceEnabled) JarvisColors.SecondaryTeal else JarvisColors.TextMuted
+                    )
+                    if (!ah.statusMessage.isNullOrBlank()) {
+                        Text(
+                            text = ah.statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.TertiaryIce
+                        )
+                    }
+                    if (ah.pendingConfirmationAction != null) {
+                        Text(
+                            text = ah.pendingConfirmationReason ?: "Confirm consequential action before proceeding.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.PrimaryGold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onConfirmAndroidHands) { Text("Confirm") }
+                            OutlinedButton(onClick = onCancelAndroidHands) { Text("Stop") }
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onOpenAccessibilitySettings) {
+                                Text("Accessibility Settings")
+                            }
+                            if (ah.screenCaptureAuthorized) {
+                                OutlinedButton(onClick = onStopScreenCapture) { Text("Stop Capture") }
+                            }
+                            if (ah.taskState == com.jarvis.commandcenter.hands.AndroidHandsTaskState.RUNNING) {
+                                OutlinedButton(onClick = onCancelAndroidHands) { Text("Stop Task") }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -180,8 +240,8 @@ fun TasksScreen(
             item {
                 Text(text = "Active Server Tasks", style = MaterialTheme.typography.titleMedium)
             }
-            items(state.supervisorTasks, key = { it.id }) { sup ->
-                SupervisorTaskCard(sup, onCancel = { onCancelSupervisorTask(sup.id) })
+            items(state.supervisorTasks, key = { "sup_active_${it.id}" }) { sup ->
+                SupervisorTaskCard(sup, isHistory = false, onCancel = { onCancelSupervisorTask(sup.id) })
             }
         }
 
@@ -207,14 +267,53 @@ fun TasksScreen(
             }
         } else {
             items(state.cloudTasks, key = { it.taskId }) { task ->
-                CloudTaskCard(task, onCancel = { onCancelCloudTask(task.taskId) })
+                CloudTaskCard(
+                    task = task,
+                    focused = task.taskId == state.focusedTaskId,
+                    onCancel = { onCancelCloudTask(task.taskId) }
+                )
+            }
+        }
+
+        item {
+            Text(text = "Server Task History", style = MaterialTheme.typography.titleMedium)
+        }
+
+        if (state.supervisorHistory.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceCard),
+                    border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
+                ) {
+                    Text(
+                        text = "No recent server task history yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = JarvisColors.TextMuted,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(state.supervisorHistory, key = { "sup_hist_${it.id}_${it.startedAtMs}" }) { sup ->
+                SupervisorTaskCard(sup, isHistory = true, onCancel = {})
             }
         }
     }
 }
 
 @Composable
-private fun SupervisorTaskCard(task: SupervisorTaskRecord, onCancel: () -> Unit) {
+private fun SupervisorTaskCard(
+    task: SupervisorTaskRecord,
+    isHistory: Boolean,
+    onCancel: () -> Unit
+) {
+    val stateColor = when (task.state.lowercase()) {
+        "completed" -> JarvisColors.SecondaryTeal
+        "failed", "cancelled", "timed_out" -> JarvisColors.ErrorRed
+        else -> JarvisColors.PrimaryGold
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
@@ -224,15 +323,20 @@ private fun SupervisorTaskCard(task: SupervisorTaskRecord, onCancel: () -> Unit)
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(text = task.name, style = MaterialTheme.typography.titleMedium)
-                Text(text = task.state.uppercase(), style = MaterialTheme.typography.labelMedium, color = JarvisColors.PrimaryGold)
+                Text(text = task.state.uppercase(), style = MaterialTheme.typography.labelMedium, color = stateColor)
             }
             Text(text = "${task.module} · ${task.stage}", style = MaterialTheme.typography.bodyMedium, color = JarvisColors.TextMuted)
-            LinearProgressIndicator(
-                progress = { (task.progressPct.coerceIn(0, 100)) / 100f },
-                modifier = Modifier.fillMaxWidth(),
-                color = JarvisColors.PrimaryGold
-            )
-            if (task.cancellable) {
+            if (!isHistory) {
+                LinearProgressIndicator(
+                    progress = { (task.progressPct.coerceIn(0, 100)) / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = JarvisColors.PrimaryGold
+                )
+            }
+            if (!task.error.isNullOrBlank()) {
+                Text(text = task.error, style = MaterialTheme.typography.bodyMedium, color = JarvisColors.ErrorRed)
+            }
+            if (!isHistory && task.cancellable) {
                 OutlinedButton(onClick = onCancel, modifier = Modifier.height(40.dp)) {
                     Text("Cancel", color = JarvisColors.ErrorRed)
                 }
@@ -242,13 +346,20 @@ private fun SupervisorTaskCard(task: SupervisorTaskRecord, onCancel: () -> Unit)
 }
 
 @Composable
-private fun CloudTaskCard(task: CloudTaskRecord, onCancel: () -> Unit) {
+private fun CloudTaskCard(
+    task: CloudTaskRecord,
+    focused: Boolean,
+    onCancel: () -> Unit
+) {
     val active = task.state in listOf("QUEUED", "CLAIMED", "RUNNING", "WAITING_FOR_APPROVAL")
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceCard),
-        border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            if (focused) JarvisColors.PrimaryGold else JarvisColors.OutlineHairline
+        )
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

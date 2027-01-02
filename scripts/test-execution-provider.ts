@@ -45,6 +45,7 @@ class MockWS {
 import {
   DesktopExecutionProviderManager,
   detectDesktopExecutionEnvironment,
+  NATIVE_DESKTOP_EXTENDED_COMMANDS,
   NATIVE_DESKTOP_IPC_COMMANDS,
   NativeDesktopProvider,
   WebBridgeProvider,
@@ -436,6 +437,9 @@ async function main() {
       winObj.__TAURI_INTERNALS__ = {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           called.push({ cmd, args });
+          if (cmd === NATIVE_DESKTOP_EXTENDED_COMMANDS.sessionInit) {
+            return { ok: false, error: 'session not required in unit test' };
+          }
           if (cmd === NATIVE_DESKTOP_IPC_COMMANDS.health) return nextHealth;
           if (cmd === NATIVE_DESKTOP_IPC_COMMANDS.execute) {
             return { ok: true, summary: 'ipc-ok', halted: false, durationMs: 2 };
@@ -484,7 +488,10 @@ async function main() {
         assert.equal((await mgr.resume('t-native-1')).ok, true);
         assert.equal((await mgr.cancel('t-native-1', 'stop')).ok, true);
 
-        const allowSet = new Set<string>(Object.values(NATIVE_DESKTOP_IPC_COMMANDS));
+        const allowSet = new Set<string>([
+          ...Object.values(NATIVE_DESKTOP_IPC_COMMANDS),
+          ...Object.values(NATIVE_DESKTOP_EXTENDED_COMMANDS),
+        ]);
         for (const call of called) {
           assert.ok(allowSet.has(call.cmd), `Disallowed IPC command called: ${call.cmd}`);
         }

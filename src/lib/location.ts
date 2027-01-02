@@ -146,3 +146,12 @@ export function writeCachedLocationPrefs(uid: string, prefs: LocationPrefs): voi
     // ignore storage errors
   }
 }
+
+export function clearCachedLocationPrefs(uid: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(`jarvis_location_prefs_v1_${safeUidSuffix(uid)}`);
+  } catch {
+    // ignore storage errors
+  }
+}

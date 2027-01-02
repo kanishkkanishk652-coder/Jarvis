@@ -18,6 +18,13 @@ object SettingsSyncMapper {
     )
     val ALLOWED_HUMOR_STYLES = setOf("classic", "witty", "sarcastic", "playful")
 
+    fun defaultVoiceForPersona(persona: String): String = when (persona.trim().lowercase()) {
+        "ultron" -> "Fenrir"
+        "friday" -> "Kore"
+        "kanishk" -> "Puck"
+        else -> "Charon"
+    }
+
     /**
      * Converts fractional legacy Android sensitivity (0.0..1.0) or percentage (10..100)
      * into the authoritative integer percentage [10..100] enforced by firestore.rules.
@@ -33,14 +40,17 @@ object SettingsSyncMapper {
         return scaled.coerceIn(10, 100)
     }
 
-    fun sanitizeSettings(input: JarvisUserSettings): JarvisUserSettings = input.copy(
-        persona = if (input.persona in ALLOWED_PERSONAS) input.persona else "jarvis",
-        voiceName = if (input.voiceName in ALLOWED_VOICES) input.voiceName else "Kore",
-        captureMode = if (input.captureMode in ALLOWED_CAPTURE_MODES) input.captureMode else "Push-to-Talk",
-        language = if (input.language in ALLOWED_LANGUAGES) input.language else "en-US",
-        humorStyle = if (input.humorStyle in ALLOWED_HUMOR_STYLES) input.humorStyle else "classic",
-        micSensitivity = normalizeMicSensitivity(input.micSensitivity)
-    )
+    fun sanitizeSettings(input: JarvisUserSettings): JarvisUserSettings {
+        val safePersona = if (input.persona in ALLOWED_PERSONAS) input.persona else "jarvis"
+        return input.copy(
+            persona = safePersona,
+            voiceName = if (input.voiceName in ALLOWED_VOICES) input.voiceName else defaultVoiceForPersona(safePersona),
+            captureMode = if (input.captureMode in ALLOWED_CAPTURE_MODES) input.captureMode else "Push-to-Talk",
+            language = if (input.language in ALLOWED_LANGUAGES) input.language else "en-IN",
+            humorStyle = if (input.humorStyle in ALLOWED_HUMOR_STYLES) input.humorStyle else "classic",
+            micSensitivity = normalizeMicSensitivity(input.micSensitivity)
+        )
+    }
 
     fun fromFirestoreMap(data: Map<String, Any?>): JarvisUserSettings {
         val rawPersona = data["persona"] as? String
@@ -48,13 +58,14 @@ object SettingsSyncMapper {
         val rawCapture = data["captureMode"] as? String
         val rawLang = data["language"] as? String
         val rawHumor = data["humorStyle"] as? String
+        val safePersona = if (rawPersona != null && rawPersona in ALLOWED_PERSONAS) rawPersona else "jarvis"
         return JarvisUserSettings(
-            persona = if (rawPersona != null && rawPersona in ALLOWED_PERSONAS) rawPersona else "jarvis",
-            voiceName = if (rawVoice != null && rawVoice in ALLOWED_VOICES) rawVoice else "Kore",
+            persona = safePersona,
+            voiceName = if (rawVoice != null && rawVoice in ALLOWED_VOICES) rawVoice else defaultVoiceForPersona(safePersona),
             captureMode = if (rawCapture != null && rawCapture in ALLOWED_CAPTURE_MODES) rawCapture else "Push-to-Talk",
             spokenReplies = (data["spokenReplies"] as? Boolean) ?: true,
             focusShield = (data["focusShield"] as? Boolean) ?: false,
-            language = if (rawLang != null && rawLang in ALLOWED_LANGUAGES) rawLang else "en-US",
+            language = if (rawLang != null && rawLang in ALLOWED_LANGUAGES) rawLang else "en-IN",
             humorStyle = if (rawHumor != null && rawHumor in ALLOWED_HUMOR_STYLES) rawHumor else "classic",
             memoryLearningPaused = (data["memoryLearningPaused"] as? Boolean) ?: false,
             micSensitivity = normalizeMicSensitivity(data["micSensitivity"]),

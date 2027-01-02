@@ -47,7 +47,7 @@ import {
   getIntelligenceStatusSnapshot,
   prepareUnifiedTurn,
 } from '../server-intelligence-engine.ts';
-import { ensureHandsRegistryReady, listSkillsSync } from '../server-hands-engine.ts';
+import { compileSkillMetadata, deleteSkillSync, ensureHandsRegistryReady, listSkillsSync, upsertSkillSync } from '../server-hands-engine.ts';
 
 let passed = 0;
 
@@ -60,11 +60,19 @@ async function test(name: string, fn: () => void | Promise<void>) {
 async function main() {
   resetProviderCircuitBreakers();
 
-  // Read-only check on existing SQLite learned skill database
+  const testOwner = 'fb:test_stage8_owner';
   await ensureHandsRegistryReady();
-  const existingSkills = listSkillsSync();
-  const skillCountBefore = existingSkills.length;
+  const skillCountBefore = listSkillsSync(undefined, testOwner).length;
+  const probeSkill = compileSkillMetadata({
+    id: 'stage8-probe-skill',
+    name: 'Open Stage Eight Probe',
+    triggers: ['open stage eight probe'],
+    steps: [{ mode: 'system', action: 'open_application', app: 'notepad', targetLabel: 'Notepad' }],
+    source: 'manual',
+  }).skill;
+  upsertSkillSync(probeSkill, false, testOwner);
 
+  try {
   await test('6-way planning classifies direct_response (time/date & greeting)', () => {
     const timePlan = classifyExecutionPlan({ message: 'What is the time?', timezone: 'UTC', checkLearnedSkills: false });
     assert.equal(timePlan.planKind, 'direct_response');
@@ -78,17 +86,19 @@ async function main() {
   });
 
   await test('6-way planning classifies existing learned skill read-only without modifying DB', () => {
-    assert.ok(skillCountBefore >= 1, 'Expected existing SQLite learned skills to be present');
-    const targetSkill = existingSkills[0];
+    const seededSkills = listSkillsSync(undefined, testOwner);
+    assert.ok(seededSkills.length >= 1, 'Expected owner-scoped SQLite learned skill to be present');
+    const targetSkill = seededSkills[0];
     const plan = classifyExecutionPlan({
       message: targetSkill.name,
+      skillContext: { ownerId: testOwner },
       checkLearnedSkills: true,
     });
     assert.equal(plan.planKind, 'learned_skill');
     assert.equal(plan.preferLocal, true);
     assert.equal(plan.aiRequired, false);
     assert.equal(plan.matchedSkill?.id, targetSkill.id);
-    assert.equal(listSkillsSync().length, skillCountBefore, 'Skill DB must not be mutated during planning');
+    assert.equal(listSkillsSync(undefined, testOwner).length, seededSkills.length, 'Skill DB must not be mutated during planning');
   });
 
   await test('6-way planning classifies browser_action, windows_desktop_action, multi_step_task, ai_assisted_task', () => {
@@ -407,7 +417,10 @@ async function main() {
     assert.ok(!json.includes('apiKey'));
   });
 
-  assert.equal(listSkillsSync().length, skillCountBefore, 'Final check: SQLite skill count unchanged');
+  } finally {
+    deleteSkillSync(probeSkill.id, testOwner);
+  }
+  assert.equal(listSkillsSync(undefined, testOwner).length, skillCountBefore, 'Final check: SQLite skill count unchanged');
   console.log(`\nALL ${passed} STAGE 8 INTELLIGENCE ENGINE CHECKS PASSED!`);
 }
 

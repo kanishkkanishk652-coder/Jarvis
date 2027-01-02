@@ -49,6 +49,11 @@ pub const ALLOWED_IPC_COMMANDS: &[&str] = &[
     "vault_delete",
     "control_plane_request",
     "shutdown",
+    "bridge_status",
+    "bridge_pair",
+    "bridge_unpair",
+    "bridge_rotate",
+    "bridge_execute",
 ];
 
 /// Strictly allow-listed action names for compound batches (no denylist bypasses).

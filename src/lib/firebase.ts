@@ -1,20 +1,36 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  linkWithPopup,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
+  collection,
   doc,
   getDocFromServer,
+  getDocs,
   getFirestore,
   initializeFirestore,
+  limit,
+  query,
+  writeBatch,
 } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
+import { deleteObject, getStorage, ref as storageRef } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -74,38 +90,53 @@ provider.setCustomParameters({ prompt: 'select_account' });
 
 const TOKEN_STORAGE_KEY = 'jarvis_google_access_token';
 const TOKEN_EXPIRY_KEY = 'jarvis_google_access_exp';
+const TOKEN_OWNER_KEY = 'jarvis_google_access_uid';
 
 let isSigningIn = false;
 
-function readStoredAccessToken(): string | null {
+function readStoredAccessToken(expectedUid?: string | null): { token: string; ownerUid: string | null } | null {
   try {
     const token = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
     const exp = Number(window.sessionStorage.getItem(TOKEN_EXPIRY_KEY) || 0);
+    const storedUid = window.sessionStorage.getItem(TOKEN_OWNER_KEY);
+    if (expectedUid && storedUid && storedUid !== expectedUid) {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      window.sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+      window.sessionStorage.removeItem(TOKEN_OWNER_KEY);
+      return null;
+    }
     if (token && (!exp || Date.now() < exp)) {
-      return token;
+      return { token, ownerUid: storedUid || expectedUid || null };
     }
     window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     window.sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+    window.sessionStorage.removeItem(TOKEN_OWNER_KEY);
   } catch {
     // ignore storage errors
   }
   return null;
 }
 
-function writeStoredAccessToken(token: string) {
+function writeStoredAccessToken(token: string, ownerUid?: string | null) {
   try {
     window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
     window.sessionStorage.setItem(
       TOKEN_EXPIRY_KEY,
       String(Date.now() + 50 * 60 * 1000)
     );
+    if (ownerUid) {
+      window.sessionStorage.setItem(TOKEN_OWNER_KEY, ownerUid);
+    } else {
+      window.sessionStorage.removeItem(TOKEN_OWNER_KEY);
+    }
   } catch {
     // ignore storage errors
   }
 }
 
-let cachedAccessToken: string | null =
-  typeof window !== 'undefined' ? readStoredAccessToken() : null;
+const initialStoredToken = typeof window !== 'undefined' ? readStoredAccessToken() : null;
+let cachedAccessToken: string | null = initialStoredToken?.token ?? null;
+let cachedAccessTokenUid: string | null = initialStoredToken?.ownerUid ?? null;
 
 export function isFirestoreOfflineError(error: unknown): boolean {
   const code = (error as { code?: string })?.code;
@@ -208,7 +239,8 @@ export function initAuth(
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (credential?.accessToken) {
         cachedAccessToken = credential.accessToken;
-        writeStoredAccessToken(cachedAccessToken);
+        cachedAccessTokenUid = result.user?.uid ?? null;
+        writeStoredAccessToken(cachedAccessToken, cachedAccessTokenUid);
       }
     })
     .catch((err) => {
@@ -219,8 +251,13 @@ export function initAuth(
     await redirectCheckPromise;
     if (user) {
       void testConnection();
+      if (cachedAccessTokenUid && cachedAccessTokenUid !== user.uid) {
+        clearAccessToken();
+      }
       if (!cachedAccessToken) {
-        cachedAccessToken = readStoredAccessToken();
+        const stored = readStoredAccessToken(user.uid);
+        cachedAccessToken = stored?.token ?? null;
+        cachedAccessTokenUid = stored?.ownerUid ?? null;
       }
       if (!isSigningIn) {
         onAuthSuccess?.(user, cachedAccessToken || '');
@@ -249,7 +286,8 @@ export async function googleSignIn(): Promise<{
       );
     }
     cachedAccessToken = credential.accessToken;
-    writeStoredAccessToken(cachedAccessToken);
+    cachedAccessTokenUid = result.user?.uid ?? null;
+    writeStoredAccessToken(cachedAccessToken, cachedAccessTokenUid);
     return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
@@ -262,23 +300,228 @@ export async function googleSignInRedirect(): Promise<void> {
 }
 
 export function getAccessToken(): string | null {
+  const currentUid = auth?.currentUser?.uid ?? null;
+  if (cachedAccessTokenUid && currentUid && cachedAccessTokenUid !== currentUid) {
+    clearAccessToken();
+    return null;
+  }
   if (!cachedAccessToken && typeof window !== 'undefined') {
-    cachedAccessToken = readStoredAccessToken();
+    const stored = readStoredAccessToken(currentUid);
+    cachedAccessToken = stored?.token ?? null;
+    cachedAccessTokenUid = stored?.ownerUid ?? null;
   }
   return cachedAccessToken;
 }
 
 export function clearAccessToken() {
   cachedAccessToken = null;
+  cachedAccessTokenUid = null;
   try {
     window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     window.sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+    window.sessionStorage.removeItem(TOKEN_OWNER_KEY);
   } catch {
     // ignore storage errors
   }
 }
 
+export async function emailSignUp(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<{ user: User; verificationSent: boolean }> {
+  clearAccessToken();
+  const cleanEmail = email.trim();
+  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+  const trimmedName = displayName?.trim();
+  if (trimmedName) {
+    await updateProfile(cred.user, { displayName: trimmedName.slice(0, 80) }).catch(() => {});
+  }
+  let verificationSent = false;
+  try {
+    await sendEmailVerification(cred.user);
+    verificationSent = true;
+  } catch {
+    verificationSent = false;
+  }
+  return { user: cred.user, verificationSent };
+}
+
+export async function emailSignIn(email: string, password: string): Promise<User> {
+  clearAccessToken();
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return cred.user;
+}
+
+export async function sendVerificationEmailToCurrentUser(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('No signed-in user to verify.');
+  await sendEmailVerification(user);
+}
+
+export async function reloadCurrentAuthUser(): Promise<User | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  await reload(user);
+  await user.getIdToken(true).catch(() => {});
+  return auth.currentUser;
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail) throw new Error('Enter your email address.');
+  try {
+    await sendPasswordResetEmail(auth, cleanEmail);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    // Prevent user enumeration for missing accounts.
+    if (code === 'auth/user-not-found') return;
+    throw err;
+  }
+}
+
+export function getCurrentUserProviderIds(): string[] {
+  const user = auth.currentUser;
+  if (!user?.providerData) return [];
+  return user.providerData.map((p) => p.providerId).filter(Boolean);
+}
+
+export async function linkGoogleAccountToCurrentUser(): Promise<{
+  user: User;
+  accessToken: string;
+}> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in before linking a Google account.');
+  // Basic account linking does not require Workspace scopes to succeed.
+  const linkProvider = new GoogleAuthProvider();
+  linkProvider.setCustomParameters({ prompt: 'select_account' });
+  const result = await linkWithPopup(user, linkProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const token = credential?.accessToken || '';
+  if (token) {
+    cachedAccessToken = token;
+    cachedAccessTokenUid = result.user?.uid ?? user.uid;
+    writeStoredAccessToken(token, cachedAccessTokenUid);
+  }
+  await result.user.getIdToken(true).catch(() => {});
+  return { user: result.user, accessToken: token };
+}
+
+export async function reauthenticateCurrentUser(options: {
+  method: 'google' | 'password';
+  password?: string;
+}): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('No signed-in user session.');
+  if (options.method === 'password') {
+    if (!user.email) throw new Error('Current account has no email address for password reauthentication.');
+    if (!options.password) throw new Error('Enter your current password to confirm.');
+    const cred = EmailAuthProvider.credential(user.email, options.password);
+    await reauthenticateWithCredential(user, cred);
+  } else {
+    const reauthProvider = new GoogleAuthProvider();
+    reauthProvider.setCustomParameters({ prompt: 'select_account' });
+    await reauthenticateWithPopup(user, reauthProvider);
+  }
+  const freshToken = await user.getIdToken(true);
+  if (!freshToken) throw new Error('Unable to refresh authentication token after reauthentication.');
+  return freshToken;
+}
+
+const CLIENT_DELETABLE_SUBCOLLECTIONS = [
+  'tasks',
+  'messages',
+  'workItems',
+  'websites',
+  'memories',
+  'workflows',
+  'socialAccounts',
+  'mediaAssets',
+  'publishingJobs',
+  'socialCampaigns',
+  'socialAnalytics',
+] as const;
+
+export async function deleteClientFirestoreAndStorageData(uid: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || user.uid !== uid) {
+    throw new Error('Authenticated user mismatch during account data cleanup.');
+  }
+
+  // Delete referenced Firebase Storage media objects before removing metadata docs.
+  let hasMoreMedia = true;
+  while (hasMoreMedia) {
+    const snap = await getDocs(query(collection(db, 'users', uid, 'mediaAssets'), limit(200)));
+    if (snap.empty) {
+      hasMoreMedia = false;
+      break;
+    }
+    const batch = writeBatch(db);
+    for (const d of snap.docs) {
+      const storagePath = String((d.data() as { storagePath?: unknown })?.storagePath || '').trim();
+      if (storagePath && storagePath.startsWith(`users/${uid}/`)) {
+        try {
+          await deleteObject(storageRef(storage, storagePath));
+        } catch (err: unknown) {
+          const code = (err as { code?: string })?.code || '';
+          if (code !== 'storage/object-not-found') {
+            throw err;
+          }
+        }
+      }
+      batch.delete(d.ref);
+    }
+    await batch.commit();
+    hasMoreMedia = snap.size === 200;
+  }
+
+  // Delete remaining owner-deletable subcollections in bounded batches.
+  for (const sub of CLIENT_DELETABLE_SUBCOLLECTIONS) {
+    if (sub === 'mediaAssets') continue;
+    let hasMore = true;
+    while (hasMore) {
+      const snap = await getDocs(query(collection(db, 'users', uid, sub), limit(300)));
+      if (snap.empty) {
+        hasMore = false;
+        break;
+      }
+      const batch = writeBatch(db);
+      for (const d of snap.docs) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+      hasMore = snap.size === 300;
+    }
+  }
+
+  // Delete the root /users/{uid} settings document last.
+  const rootBatch = writeBatch(db);
+  rootBatch.delete(doc(db, 'users', uid));
+  await rootBatch.commit();
+}
+
+export async function deleteCurrentFirebaseUser(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  await deleteUser(user);
+}
+
 export async function logout() {
+  try {
+    const headers = await getWebAuthHeaders();
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+    });
+  } catch {
+    // Non-fatal: always complete local Firebase sign-out.
+  }
   await auth.signOut();
   clearAccessToken();
+  try {
+    window.sessionStorage.removeItem('jarvis_rolling_summary');
+  } catch {
+    // ignore storage errors
+  }
 }

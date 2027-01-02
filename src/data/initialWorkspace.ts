@@ -24,9 +24,9 @@ export const PERSONA_OPTIONS: AssistantPersonaOption[] = [
     id: 'jarvis',
     name: 'Jarvis',
     gender: 'male',
-    badge: 'Male · Supportive',
+    badge: 'Male · Sophisticated Butler',
     description:
-      'Always ready to help, emotionally connected, and genuinely motivating.',
+      'Polished, discreet, and kind digital butler with articulate judgment and dry British wit.',
     icon: 'favorite',
     defaultVoice: 'Charon',
     defaultHumor: 'classic',
@@ -37,9 +37,9 @@ export const PERSONA_OPTIONS: AssistantPersonaOption[] = [
     id: 'ultron',
     name: 'Ultron',
     gender: 'male',
-    badge: 'Male · Brutal Truth',
+    badge: 'Male · Intellectual Challenger',
     description:
-      'Rude, high-ego truth-teller showing raw reality with zero sugarcoating—still helps.',
+      'Sharp, argumentative challenger who tests assumptions, flags risks, and uses intelligent sarcasm.',
     icon: 'local_fire_department',
     defaultVoice: 'Fenrir',
     defaultHumor: 'sarcastic',
@@ -50,9 +50,9 @@ export const PERSONA_OPTIONS: AssistantPersonaOption[] = [
     id: 'friday',
     name: 'Friday',
     gender: 'female',
-    badge: 'Female · Pure AI',
+    badge: 'Female · Cooperative Assistant',
     description:
-      'Smart, crisp, strictly objective female AI assistant—nothing else.',
+      'Friendly, calm, and action-oriented assistant focused on clear, dependable solutions.',
     icon: 'memory',
     defaultVoice: 'Kore',
     defaultHumor: 'classic',
@@ -63,9 +63,9 @@ export const PERSONA_OPTIONS: AssistantPersonaOption[] = [
     id: 'kanishk',
     name: 'Kanishk',
     gender: 'male',
-    badge: 'Male · Owner',
+    badge: 'Male · Charming Intellectual',
     description:
-      'The owner who knows everything—funny, charming, and very humorous.',
+      'Articulate, charismatic thinker balancing clever wit and playful teasing with serious depth.',
     icon: 'auto_awesome',
     defaultVoice: 'Puck',
     defaultHumor: 'playful',
@@ -113,14 +113,21 @@ export function pickBrowserSpeechVoice(
   const voices = window.speechSynthesis.getVoices();
   if (!voices || voices.length === 0) return null;
 
-  const target = (speechLang || 'en-US').toLowerCase();
+  const target = (speechLang || 'en-IN').toLowerCase();
   const baseLang = target.split('-')[0];
 
   const exactLang = voices.filter((v) => v.lang.toLowerCase() === target);
   const sameBase = voices.filter((v) =>
     v.lang.toLowerCase().startsWith(`${baseLang}-`) || v.lang.toLowerCase() === baseLang
   );
-  const pools = [exactLang, sameBase, voices];
+  const indianFallback =
+    baseLang === 'hi'
+      ? voices.filter((v) => v.lang.toLowerCase() === 'en-in')
+      : [];
+  const pools =
+    indianFallback.length > 0
+      ? [exactLang, sameBase, indianFallback, voices]
+      : [exactLang, sameBase, voices];
 
   const wanted = preferredGender === 'male' ? MALE_VOICE_HINT : FEMALE_VOICE_HINT;
   const unwanted = preferredGender === 'male' ? FEMALE_VOICE_HINT : MALE_VOICE_HINT;
@@ -129,7 +136,8 @@ export function pickBrowserSpeechVoice(
     const matched = pool.find((v) => wanted.test(v.name));
     if (matched) return matched;
   }
-  for (const pool of [exactLang, sameBase]) {
+  for (const pool of [exactLang, sameBase, indianFallback]) {
+    if (pool.length === 0) continue;
     const neutral = pool.find((v) => !unwanted.test(v.name));
     if (neutral) return neutral;
     if (pool[0]) return pool[0];
@@ -193,7 +201,7 @@ export const INITIAL_VOICE_CONFIG: VoiceGestureConfig = {
   spokenReplies: true,
   persona: 'jarvis',
   voiceName: 'Charon',
-  language: 'en-US',
+  language: 'en-IN',
   humorStyle: 'classic',
   customVoiceStyle: '',
   customGreeting: '',

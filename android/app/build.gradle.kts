@@ -44,6 +44,12 @@ val firebaseProjectId = propOrEnv(
 val googleWebClientId = propOrEnv("jarvis.googleWebClientId", "JARVIS_GOOGLE_WEB_CLIENT_ID", "")
 val firebaseAppId = propOrEnv("jarvis.firebaseAppId", "JARVIS_FIREBASE_APP_ID", "")
 val firebaseApiKey = propOrEnv("jarvis.firebaseApiKey", "JARVIS_FIREBASE_API_KEY", "")
+val firebaseSenderId = propOrEnv("jarvis.firebaseSenderId", "JARVIS_FIREBASE_SENDER_ID", "1088416627895")
+val firebaseStorageBucket = propOrEnv(
+    "jarvis.firebaseStorageBucket",
+    "JARVIS_FIREBASE_STORAGE_BUCKET",
+    "gen-lang-client-0680686478.firebasestorage.app"
+)
 
 android {
     namespace = "com.jarvis.commandcenter"
@@ -65,6 +71,8 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
         buildConfigField("String", "FIREBASE_APP_ID", "\"$firebaseAppId\"")
         buildConfigField("String", "FIREBASE_API_KEY", "\"$firebaseApiKey\"")
+        buildConfigField("String", "FIREBASE_MESSAGING_SENDER_ID", "\"$firebaseSenderId\"")
+        buildConfigField("String", "FIREBASE_STORAGE_BUCKET", "\"$firebaseStorageBucket\"")
     }
 
     buildTypes {
@@ -123,6 +131,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 
+    // WorkManager for OS-scheduled periodic background sync
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+
     // HTTP + SSE streaming
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-sse:4.12.0")
@@ -130,10 +141,12 @@ dependencies {
     // Android Keystore backed EncryptedSharedPreferences
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
-    // Firebase Auth + Cloud Firestore (shared Jarvis identity & database)
+    // Firebase Auth + Cloud Firestore + Cloud Messaging (shared Jarvis identity, DB & push)
     implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
     implementation("com.google.firebase:firebase-auth-ktx")
     implementation("com.google.firebase:firebase-firestore-ktx")
+    implementation("com.google.firebase:firebase-storage-ktx")
+    implementation("com.google.firebase:firebase-messaging-ktx")
 
     // Credential Manager + Google Sign-In ID Token for Firebase Authentication
     implementation("androidx.credentials:credentials:1.3.0")
@@ -143,6 +156,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.json:json:20240303")
+    testImplementation("androidx.work:work-testing:2.10.0")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

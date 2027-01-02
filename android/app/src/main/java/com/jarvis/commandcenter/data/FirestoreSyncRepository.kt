@@ -6,6 +6,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageException
 import com.jarvis.commandcenter.config.JarvisConfig
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +36,26 @@ class FirestoreSyncRepository {
         return try {
             val app = FirebaseApp.getInstance()
             FirebaseFirestore.getInstance(app, JarvisConfig.FIRESTORE_DATABASE_ID)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun storageOrNull(): FirebaseStorage? {
+        return try {
+            val app = FirebaseApp.getInstance()
+            val configuredBucket = app.options.storageBucket?.trim().orEmpty()
+                .ifEmpty { JarvisConfig.FIREBASE_STORAGE_BUCKET.trim() }
+            if (configuredBucket.isNotEmpty()) {
+                val gsUrl = if (configuredBucket.startsWith("gs://")) {
+                    configuredBucket
+                } else {
+                    "gs://$configuredBucket"
+                }
+                FirebaseStorage.getInstance(app, gsUrl)
+            } else {
+                FirebaseStorage.getInstance(app)
+            }
         } catch (_: Exception) {
             null
         }
@@ -168,6 +190,101 @@ class FirestoreSyncRepository {
                 .document(uid)
                 .set(payload, SetOptions.merge())
                 .await()
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * Deletes owner-owned Firebase Storage media blobs first, then deletes
+     * owner-deletable Firestore subcollections and the root /users/{uid} document.
+     * Note: /users/{uid}/devices and /users/{uid}/cloudTasks are server-owned mirrors
+     * purged by POST /api/account/delete before this runs.
+     */
+    suspend fun deleteOwnerWorkspaceData(uid: String): Result<Unit> {
+        val db = firestoreOrNull()
+            ?: return Result.failure(IllegalStateException("Firestore unavailable"))
+        if (uid.isBlank()) {
+            return Result.failure(IllegalArgumentException("Authenticated uid required"))
+        }
+        val subcollections = listOf(
+            "tasks",
+            "messages",
+            "workItems",
+            "websites",
+            "memories",
+            "workflows",
+            "socialAccounts",
+            "publishingJobs",
+            "socialCampaigns",
+            "socialAnalytics"
+        )
+        return try {
+            val userDoc = db.collection("users").document(uid)
+
+            // Delete owner's Firebase Storage media objects before removing mediaAssets Firestore docs
+            // so retries after partial failure can still locate remaining storage paths.
+            var hasMoreMedia = true
+            var mediaFailure: Throwable? = null
+            while (hasMoreMedia) {
+                val snap = userDoc.collection("mediaAssets").limit(200).get().await()
+                if (snap.isEmpty) {
+                    hasMoreMedia = false
+                } else {
+                    val batch = db.batch()
+                    var batchCount = 0
+                    for (d in snap.documents) {
+                        val rawStoragePath = d.getString("storagePath")?.trim().orEmpty()
+                        val storageKind = d.getString("storage")?.trim().orEmpty()
+                        if (rawStoragePath.isNotEmpty() || storageKind == "firebase_storage") {
+                            val safePath = AccountLifecycleRules.validateOwnerMediaStoragePath(uid, rawStoragePath)
+                            if (safePath != null) {
+                                val storage = storageOrNull()
+                                    ?: throw IllegalStateException("Firebase Storage unavailable for media cleanup")
+                                try {
+                                    storage.reference.child(safePath).delete().await()
+                                } catch (se: StorageException) {
+                                    if (se.errorCode != StorageException.ERROR_OBJECT_NOT_FOUND) {
+                                        mediaFailure = se
+                                        break
+                                    }
+                                } catch (t: Throwable) {
+                                    mediaFailure = t
+                                    break
+                                }
+                            }
+                        }
+                        batch.delete(d.reference)
+                        batchCount += 1
+                    }
+                    if (batchCount > 0) {
+                        batch.commit().await()
+                    }
+                    if (mediaFailure != null) {
+                        throw mediaFailure
+                    }
+                    hasMoreMedia = snap.size() == 200
+                }
+            }
+
+            for (sub in subcollections) {
+                var hasMore = true
+                while (hasMore) {
+                    val snap = userDoc.collection(sub).limit(250).get().await()
+                    if (snap.isEmpty) {
+                        hasMore = false
+                    } else {
+                        val batch = db.batch()
+                        for (d in snap.documents) {
+                            batch.delete(d.reference)
+                        }
+                        batch.commit().await()
+                        hasMore = snap.size() == 250
+                    }
+                }
+            }
+            userDoc.delete().await()
             Result.success(Unit)
         } catch (t: Throwable) {
             Result.failure(t)

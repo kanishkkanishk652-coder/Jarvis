@@ -36,9 +36,9 @@ export type KeySlotId =
 
 export type ProviderHealthState = 'connected' | 'unverified' | 'missing' | 'rate-limited' | 'error';
 
-export type KeySource = 'vault' | 'session' | 'env' | 'none';
+export type KeySource = 'vault' | 'account' | 'session' | 'env' | 'none';
 
-export type VaultMode = 'local-encrypted' | 'session-isolated';
+export type VaultMode = 'local-encrypted' | 'account-encrypted' | 'session-isolated';
 
 export interface ResolvedTextConfig {
   provider: TextProviderId;
@@ -174,6 +174,7 @@ const RETIRED_OPENROUTER_MODELS = new Set([
 ]);
 
 const VAULT_FILE = path.resolve(process.cwd(), '.jarvis-vault.enc.json');
+const ACCOUNT_VAULTS_FILE = path.resolve(process.cwd(), '.jarvis-account-vaults.enc.json');
 const VAULT_KEY_FILE = path.resolve(process.cwd(), '.jarvis-vault.key');
 const SESSION_COOKIE_NAME = 'jarvis_byok_sid';
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -183,7 +184,23 @@ let cachedLocalKey: Buffer | null = null;
 const memoryCipherKey = crypto.randomBytes(32);
 
 const sessionVaultStore = new Map<string, { envelope: EncryptedEnvelope; lastAccess: number }>();
+const accountVaultStore = new Map<string, EncryptedEnvelope>();
+const requestByokOwnerMap = new WeakMap<IncomingMessage, string>();
 const slotHealthMap = new Map<string, RuntimeSlotHealth>();
+
+export function setRequestByokOwner(req: IncomingMessage, ownerId: string): void {
+  if (typeof ownerId === 'string' && ownerId.trim()) {
+    requestByokOwnerMap.set(req, ownerId.trim());
+  }
+}
+
+export function getRequestByokOwner(req: IncomingMessage): string | undefined {
+  return requestByokOwnerMap.get(req);
+}
+
+export function isAccountScopedOwner(ownerId: string | undefined): ownerId is string {
+  return typeof ownerId === 'string' && ownerId.startsWith('fb:') && ownerId.length > 3;
+}
 
 function createEmptyVault(): StoredVaultData {
   return {
@@ -228,10 +245,25 @@ function getVaultCipherKey(mode: VaultMode): Buffer {
   }
 }
 
-function encryptVault(data: StoredVaultData, mode: VaultMode): EncryptedEnvelope {
-  const key = getVaultCipherKey(mode);
+function getAccountCipherKey(): Buffer {
+  const configuredSecret = process.env.JARVIS_VAULT_SECRET?.trim();
+  if (configuredSecret) {
+    return crypto.createHash('sha256').update(configuredSecret).digest();
+  }
+  return getVaultCipherKey('local-encrypted');
+}
+
+function accountStorageKey(ownerId: string): string {
+  return crypto.createHash('sha256').update(ownerId).digest('hex');
+}
+
+function encryptVault(data: StoredVaultData, mode: VaultMode, aadOwnerId?: string): EncryptedEnvelope {
+  const key = mode === 'account-encrypted' ? getAccountCipherKey() : getVaultCipherKey(mode);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  if (mode === 'account-encrypted' && aadOwnerId) {
+    cipher.setAAD(Buffer.from(aadOwnerId, 'utf8'));
+  }
   const pt = Buffer.from(JSON.stringify(data), 'utf8');
   const ct = Buffer.concat([cipher.update(pt), cipher.final()]);
   const tag = cipher.getAuthTag();
@@ -243,14 +275,17 @@ function encryptVault(data: StoredVaultData, mode: VaultMode): EncryptedEnvelope
   };
 }
 
-function decryptVault(envelope: EncryptedEnvelope, mode: VaultMode): StoredVaultData | null {
+function decryptVault(envelope: EncryptedEnvelope, mode: VaultMode, aadOwnerId?: string): StoredVaultData | null {
   try {
     if (!envelope || envelope.v !== 1) return null;
-    const key = getVaultCipherKey(mode);
+    const key = mode === 'account-encrypted' ? getAccountCipherKey() : getVaultCipherKey(mode);
     const iv = Buffer.from(envelope.iv, 'base64');
     const tag = Buffer.from(envelope.tag, 'base64');
     const ct = Buffer.from(envelope.ct, 'base64');
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    if (mode === 'account-encrypted' && aadOwnerId) {
+      decipher.setAAD(Buffer.from(aadOwnerId, 'utf8'));
+    }
     decipher.setAuthTag(tag);
     const pt = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
     const parsed = JSON.parse(pt) as Partial<StoredVaultData>;
@@ -289,8 +324,21 @@ function decryptVault(envelope: EncryptedEnvelope, mode: VaultMode): StoredVault
   }
 }
 
-function isLoopbackHostHeader(req: IncomingMessage): boolean {
-  const hostRaw = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+function isLoopbackRemoteSocket(req: IncomingMessage): boolean {
+  const remote = String(req.socket?.remoteAddress || '').trim().toLowerCase();
+  return remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+}
+
+function isExplicitLocalDevByokMode(): boolean {
+  return !isProductionByokRuntime() && process.env.JARVIS_DEV_ALLOW_LOCAL_BYPASS === 'true';
+}
+
+export function isLoopbackHostHeader(req: IncomingMessage): boolean {
+  if (!isExplicitLocalDevByokMode()) return false;
+  // Never trust proxy-forwarded headers or Host headers from non-loopback sockets.
+  if (req.headers['x-forwarded-host'] || req.headers['x-forwarded-for']) return false;
+  if (!isLoopbackRemoteSocket(req)) return false;
+  const hostRaw = String(req.headers.host || '')
     .split(',')[0]
     .trim()
     .toLowerCase();
@@ -301,15 +349,53 @@ function isLoopbackHostHeader(req: IncomingMessage): boolean {
   return hostNoPort === 'localhost' || hostNoPort === '127.0.0.1' || hostNoPort === '[::1]' || hostNoPort === '::1';
 }
 
+function isProductionByokRuntime(): boolean {
+  return process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
+}
+
+function isPlatformOwnerByok(ownerId: string | undefined): boolean {
+  if (!isAccountScopedOwner(ownerId)) return false;
+  const raw = String(process.env.JARVIS_PLATFORM_OWNER_UIDS || '').trim();
+  if (!raw) return false;
+  const uid = ownerId.slice(3).trim();
+  if (!uid) return false;
+  for (const part of raw.split(',')) {
+    if (part.trim().replace(/^fb:/, '') === uid) return true;
+  }
+  return false;
+}
+
 export function getVaultMode(req: IncomingMessage): VaultMode {
+  const ownerId = getRequestByokOwner(req);
+  if (isAccountScopedOwner(ownerId)) return 'account-encrypted';
   if (process.env.BYOK_SESSION_ONLY === 'true') return 'session-isolated';
-  if (Boolean(process.env.K_SERVICE)) return 'session-isolated';
+  if (isProductionByokRuntime()) return 'session-isolated';
   if (!isLoopbackHostHeader(req)) return 'session-isolated';
   return 'local-encrypted';
 }
 
 export function isEnvFallbackAllowed(): boolean {
-  return process.env.ALLOW_SHARED_ENV_KEYS !== 'false';
+  return process.env.ALLOW_SHARED_ENV_KEYS === 'true';
+}
+
+/**
+ * Shared environment AI keys are strictly disabled for ordinary public users by default (BYOK-only).
+ * Only verified platform owners (JARVIS_PLATFORM_OWNER_UIDS) or explicit local dev bypass sessions
+ * on a genuine loopback socket may use server-side environment keys unless ALLOW_PUBLIC_SHARED_ENV_KEYS="true" is explicitly set.
+ */
+export function isEnvFallbackAllowedForRequest(req?: IncomingMessage): boolean {
+  if (process.env.ALLOW_SHARED_ENV_KEYS === 'false') return false;
+  const ownerId = req ? getRequestByokOwner(req) : undefined;
+  if (isAccountScopedOwner(ownerId)) {
+    if (isPlatformOwnerByok(ownerId)) {
+      return process.env.ALLOW_SHARED_ENV_KEYS !== 'false';
+    }
+    return process.env.ALLOW_PUBLIC_SHARED_ENV_KEYS === 'true';
+  }
+  if (req && isLoopbackHostHeader(req)) {
+    return process.env.ALLOW_SHARED_ENV_KEYS !== 'false';
+  }
+  return false;
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -333,6 +419,13 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 
 function isValidSessionId(sid: string | undefined): sid is string {
   return typeof sid === 'string' && /^[A-Za-z0-9_-]{24,64}$/.test(sid);
+}
+
+export function hasValidSessionCookie(req: IncomingMessage): boolean {
+  pruneSessions();
+  const cookies = parseCookies(req.headers.cookie);
+  const existing = cookies[SESSION_COOKIE_NAME];
+  return isValidSessionId(existing) && sessionVaultStore.has(existing);
 }
 
 function isHttpsRequest(req: IncomingMessage): boolean {
@@ -421,11 +514,119 @@ function readSessionVault(req: IncomingMessage, sidOverride?: string): StoredVau
   return decryptVault(entry.envelope, 'session-isolated') ?? createEmptyVault();
 }
 
+function shouldPersistAccountVaultToDisk(): boolean {
+  return !Boolean(process.env.K_SERVICE) && process.env.BYOK_SESSION_ONLY !== 'true';
+}
+
+function loadAccountVaultDiskMap(): Record<string, EncryptedEnvelope> {
+  if (!shouldPersistAccountVaultToDisk()) return {};
+  try {
+    if (!fs.existsSync(ACCOUNT_VAULTS_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(ACCOUNT_VAULTS_FILE, 'utf8')) as {
+      v?: number;
+      accounts?: Record<string, EncryptedEnvelope>;
+    };
+    if (parsed?.v === 1 && parsed.accounts && typeof parsed.accounts === 'object') {
+      return { ...parsed.accounts };
+    }
+  } catch {
+    // ignore corrupt/unreadable vault file and fail empty
+  }
+  return {};
+}
+
+export function readAccountVault(ownerId: string): StoredVaultData {
+  if (!isAccountScopedOwner(ownerId)) return createEmptyVault();
+  const slotKey = accountStorageKey(ownerId);
+  let envelope = accountVaultStore.get(slotKey);
+  if (!envelope) {
+    const diskMap = loadAccountVaultDiskMap();
+    if (diskMap[slotKey]) {
+      envelope = diskMap[slotKey];
+      accountVaultStore.set(slotKey, envelope);
+    }
+  }
+  if (!envelope) return createEmptyVault();
+  return decryptVault(envelope, 'account-encrypted', ownerId) ?? createEmptyVault();
+}
+
+export function writeAccountVault(ownerId: string, data: StoredVaultData): void {
+  if (!isAccountScopedOwner(ownerId)) {
+    throw new Error('Account-scoped vault requires authenticated Firebase ownerId.');
+  }
+  const slotKey = accountStorageKey(ownerId);
+  const envelope = encryptVault(data, 'account-encrypted', ownerId);
+  accountVaultStore.set(slotKey, envelope);
+  if (!shouldPersistAccountVaultToDisk()) return;
+
+  const diskMap = loadAccountVaultDiskMap();
+  diskMap[slotKey] = envelope;
+  const tmpFile = `${ACCOUNT_VAULTS_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, JSON.stringify({ v: 1, accounts: diskMap }), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpFile, ACCOUNT_VAULTS_FILE);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+export function deleteAccountVault(ownerId: string): boolean {
+  if (!isAccountScopedOwner(ownerId)) return false;
+  const slotKey = accountStorageKey(ownerId);
+  const removedMem = accountVaultStore.delete(slotKey);
+  if (!shouldPersistAccountVaultToDisk()) return removedMem;
+
+  const diskMap = loadAccountVaultDiskMap();
+  const hadDisk = Object.prototype.hasOwnProperty.call(diskMap, slotKey);
+  if (!hadDisk) return removedMem;
+  delete diskMap[slotKey];
+  const tmpFile = `${ACCOUNT_VAULTS_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, JSON.stringify({ v: 1, accounts: diskMap }), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpFile, ACCOUNT_VAULTS_FILE);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+  return true;
+}
+
+export function __resetAccountVaultsForTests(): void {
+  accountVaultStore.clear();
+  slotHealthMap.clear();
+  if (shouldPersistAccountVaultToDisk()) {
+    try {
+      if (fs.existsSync(ACCOUNT_VAULTS_FILE)) fs.unlinkSync(ACCOUNT_VAULTS_FILE);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function loadVault(
   req: IncomingMessage,
   sidOverride?: string
 ): { data: StoredVaultData; mode: VaultMode } {
   const mode = getVaultMode(req);
+  if (mode === 'account-encrypted') {
+    const ownerId = getRequestByokOwner(req);
+    return { data: ownerId ? readAccountVault(ownerId) : createEmptyVault(), mode };
+  }
   if (mode === 'local-encrypted') {
     return { data: readLocalVault(), mode };
   }
@@ -438,6 +639,16 @@ export function saveVault(
   updater: (data: StoredVaultData) => StoredVaultData
 ): { data: StoredVaultData; mode: VaultMode; sessionId?: string } {
   const mode = getVaultMode(req);
+  if (mode === 'account-encrypted') {
+    const ownerId = getRequestByokOwner(req);
+    if (!isAccountScopedOwner(ownerId)) {
+      throw new Error('Authenticated Firebase owner required for account-encrypted vault.');
+    }
+    const next = updater(readAccountVault(ownerId));
+    next.updatedAt = Date.now();
+    writeAccountVault(ownerId, next);
+    return { data: next, mode };
+  }
   if (mode === 'local-encrypted') {
     const next = updater(readLocalVault());
     next.updatedAt = Date.now();
@@ -459,6 +670,9 @@ export function saveVault(
 
 function getHealthScopeKey(req: IncomingMessage, slot: KeySlotId | 'ollama'): string {
   const mode = getVaultMode(req);
+  if (mode === 'account-encrypted') {
+    return `acct:${getRequestByokOwner(req) ?? 'none'}:${slot}`;
+  }
   if (mode === 'local-encrypted') return `local:${slot}`;
   const sid = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME];
   return `${isValidSessionId(sid) ? sid : 'anon'}:${slot}`;
@@ -521,8 +735,8 @@ export function isSlotRateLimited(req: IncomingMessage, slot: KeySlotId | 'ollam
   return getSlotRuntimeHealth(req, slot)?.status === 'rate-limited';
 }
 
-function readEnvKey(slot: KeySlotId): string | undefined {
-  if (!isEnvFallbackAllowed()) return undefined;
+function readEnvKey(slot: KeySlotId, req?: IncomingMessage): string | undefined {
+  if (!isEnvFallbackAllowedForRequest(req)) return undefined;
   for (const name of ENV_KEY_NAMES[slot]) {
     const val = process.env[name]?.trim();
     if (val) return val;
@@ -666,12 +880,14 @@ export function getEffectiveKey(
   const { data, mode } = loadVault(req, sidOverride);
   const stored = data.keys[slot]?.trim();
   if (stored) {
-    return { key: stored, source: mode === 'local-encrypted' ? 'vault' : 'session' };
+    const source: KeySource =
+      mode === 'account-encrypted' ? 'account' : mode === 'local-encrypted' ? 'vault' : 'session';
+    return { key: stored, source };
   }
   if (data.disabledEnvSlots?.[slot]) {
     return { key: undefined, source: 'none' };
   }
-  const envKey = readEnvKey(slot);
+  const envKey = readEnvKey(slot, req);
   if (envKey) {
     return { key: envKey, source: 'env' };
   }
@@ -690,12 +906,14 @@ export function getEffectiveOllamaBaseUrl(
   const { data, mode } = loadVault(req, sidOverride);
   const stored = sanitizeOllamaBaseUrl(data.ollamaBaseUrl);
   if (stored) {
-    return { url: stored, source: mode === 'local-encrypted' ? 'vault' : 'session' };
+    const source: KeySource =
+      mode === 'account-encrypted' ? 'account' : mode === 'local-encrypted' ? 'vault' : 'session';
+    return { url: stored, source };
   }
   if (data.disabledEnvSlots?.ollama) {
     return { url: undefined, source: 'none' };
   }
-  if (isEnvFallbackAllowed()) {
+  if (isEnvFallbackAllowedForRequest(req)) {
     const envUrl = sanitizeOllamaBaseUrl(process.env.AI_BASE_URL);
     if (envUrl) return { url: envUrl, source: 'env' };
   }
@@ -703,13 +921,14 @@ export function getEffectiveOllamaBaseUrl(
 }
 
 function getEffectiveModel(
+  req: IncomingMessage,
   data: StoredVaultData,
   provider: TextProviderId
 ): string {
   const override = sanitizeModelInput(data.models[provider]);
   if (override) return override;
   const envProvider = (process.env.AI_PROVIDER || 'auto').trim().toLowerCase();
-  const envModel = isEnvFallbackAllowed() ? sanitizeModelInput(process.env.AI_MODEL) : undefined;
+  const envModel = isEnvFallbackAllowedForRequest(req) ? sanitizeModelInput(process.env.AI_MODEL) : undefined;
   if (envModel && (envProvider === provider || envProvider === 'auto')) {
     if (provider === 'openrouter') {
       return normalizeOpenRouterModelId(envModel, false).model;
@@ -751,7 +970,7 @@ export function getActiveTextProviderConfig(
         provider: 'ollama',
         apiKey: getEffectiveKey(req, 'openai', sidOverride).key || 'ollama',
         baseUrl: url,
-        model: getEffectiveModel(data, 'ollama'),
+        model: getEffectiveModel(req, data, 'ollama'),
         source,
       };
     }
@@ -761,12 +980,12 @@ export function getActiveTextProviderConfig(
       return {
         provider: 'gemini',
         apiKey: key,
-        model: getEffectiveModel(data, 'gemini'),
+        model: getEffectiveModel(req, data, 'gemini'),
         source,
       };
     }
     if (provider === 'openrouter') {
-      const normalized = normalizeOpenRouterModelId(getEffectiveModel(data, 'openrouter'), onlineEnabled);
+      const normalized = normalizeOpenRouterModelId(getEffectiveModel(req, data, 'openrouter'), onlineEnabled);
       return {
         provider: 'openrouter',
         apiKey: key,
@@ -782,7 +1001,7 @@ export function getActiveTextProviderConfig(
         provider: 'groq',
         apiKey: key,
         baseUrl: 'https://api.groq.com/openai/v1',
-        model: getEffectiveModel(data, 'groq'),
+        model: getEffectiveModel(req, data, 'groq'),
         source,
       };
     }
@@ -791,7 +1010,7 @@ export function getActiveTextProviderConfig(
         provider: 'openai',
         apiKey: key,
         baseUrl: 'https://api.openai.com/v1',
-        model: getEffectiveModel(data, 'openai'),
+        model: getEffectiveModel(req, data, 'openai'),
         source,
       };
     }
@@ -799,7 +1018,7 @@ export function getActiveTextProviderConfig(
       provider: 'anthropic',
       apiKey: key,
       baseUrl: 'https://api.anthropic.com/v1',
-      model: getEffectiveModel(data, 'anthropic'),
+      model: getEffectiveModel(req, data, 'anthropic'),
       source,
     };
   };
@@ -880,7 +1099,7 @@ export function getAllCandidateTextConfigs(
           provider: 'ollama',
           apiKey: getEffectiveKey(req, 'openai', sidOverride).key || 'ollama',
           baseUrl: url,
-          model: getEffectiveModel(data, 'ollama'),
+          model: getEffectiveModel(req, data, 'ollama'),
           origin,
         };
       }
@@ -889,8 +1108,8 @@ export function getAllCandidateTextConfigs(
       if (key) {
         const model =
           provider === 'openrouter'
-            ? normalizeOpenRouterModelId(getEffectiveModel(data, 'openrouter'), onlineEnabled).model
-            : getEffectiveModel(data, provider);
+            ? normalizeOpenRouterModelId(getEffectiveModel(req, data, 'openrouter'), onlineEnabled).model
+            : getEffectiveModel(req, data, provider);
         const baseUrl =
           provider === 'openrouter'
             ? 'https://openrouter.ai/api/v1'
@@ -928,7 +1147,7 @@ export function getAvailableWebSearchProviders(
   const { data } = loadVault(req, sidOverride);
   const orOnline = data.openRouterOnlineEnabled === true || process.env.OPENROUTER_ONLINE_ENABLED === 'true';
   if (orKey.key && orOnline) {
-    const norm = normalizeOpenRouterModelId(getEffectiveModel(data, 'openrouter'), true);
+    const norm = normalizeOpenRouterModelId(getEffectiveModel(req, data, 'openrouter'), true);
     if (norm.onlineApplied) {
       providers.push('openrouter_online');
     }
@@ -949,17 +1168,18 @@ export function getPublicProvidersStatus(
 
   const effective = getActiveTextProviderConfig(req, sidOverride);
   const onlineEnabled = data.openRouterOnlineEnabled === true || process.env.OPENROUTER_ONLINE_ENABLED === 'true';
-  const orNorm = normalizeOpenRouterModelId(getEffectiveModel(data, 'openrouter'), onlineEnabled);
+  const orNorm = normalizeOpenRouterModelId(getEffectiveModel(req, data, 'openrouter'), onlineEnabled);
 
-  const telemetry = getTelemetrySummary();
-  const diagByProvider = new Map(telemetry.providers.map((d) => [d.provider, d]));
+  const requestOwnerId = getRequestByokOwner(req);
+  const telemetry = requestOwnerId ? getTelemetrySummary(requestOwnerId) : null;
+  const diagByProvider = new Map((telemetry?.providers ?? []).map((d) => [d.provider, d]));
 
   const slotStatus = (slot: KeySlotId): ProviderSlotPublicStatus => {
     const { key, source } = getEffectiveKey(req, slot, sidOverride);
     const runtime = getSlotRuntimeHealth(req, slot);
     const isText = TEXT_PROVIDER_IDS.includes(slot as TextProviderId);
     const textId = slot as TextProviderId;
-    const rawModel = isText ? getEffectiveModel(data, textId) : '';
+    const rawModel = isText ? getEffectiveModel(req, data, textId) : '';
     const displayModel = slot === 'openrouter' ? orNorm.model : rawModel;
     const diag = isText ? diagByProvider.get(textId) : undefined;
 
@@ -1005,7 +1225,7 @@ export function getPublicProvidersStatus(
   const ollamaInfo = getEffectiveOllamaBaseUrl(req, sidOverride);
   const ollamaRuntime = getSlotRuntimeHealth(req, 'ollama');
   const ollamaDiag = diagByProvider.get('ollama');
-  const ollamaModel = getEffectiveModel(data, 'ollama');
+  const ollamaModel = getEffectiveModel(req, data, 'ollama');
   const ollamaEntry: ProviderSlotPublicStatus = {
     slot: 'ollama',
     label: SLOT_LABELS.ollama,
@@ -1069,7 +1289,7 @@ export function getPublicProvidersStatus(
     webSearchConfigured: webSearchProviders.length > 0,
     webSearchProviders,
     webSearchProvider: activeSearchProvider,
-    envFallbackAllowed: isEnvFallbackAllowed(),
+    envFallbackAllowed: isEnvFallbackAllowedForRequest(req),
     providers: [
       geminiEntry,
       slotStatus('openrouter'),
@@ -1090,6 +1310,7 @@ export async function testProviderCredential(opts: {
   baseUrl?: string;
   openRouterOnline?: boolean;
   origin?: string;
+  ownerId?: string;
 }): Promise<{
   ok: boolean;
   status: ProviderHealthState;
@@ -1169,6 +1390,7 @@ export async function testProviderCredential(opts: {
       errorKind: res.errorKind,
       returnedModel: res.returnedModel,
       returnedProvider: res.returnedProvider,
+      ownerId: opts.ownerId,
     });
     return {
       ok: res.ok,

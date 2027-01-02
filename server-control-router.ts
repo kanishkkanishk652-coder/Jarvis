@@ -575,13 +575,16 @@ export function registerDefaultCapabilities(
     cancellable: false,
     idempotent: true,
     requiresApproval: false,
-    requiresOwner: false,
+    requiresOwner: true,
     parameters: {
       limit: { type: 'number', description: 'Max skills to return.', min: 1, max: 100 },
     },
-    handler(args) {
+    handler(args, ctx) {
       const limit = typeof args.limit === 'number' ? Math.round(args.limit) : 25;
-      const skills = listSkillsSync().slice(0, limit).map((s) => ({
+      if (!ctx.ownerId) {
+        return { ok: false, status: 'failed', errorCode: 'UNAUTHORIZED', message: 'Owner identity required to list skills.' };
+      }
+      const skills = listSkillsSync(undefined, ctx.ownerId).slice(0, limit).map((s) => ({
         id: s.id,
         name: s.name,
         description: s.description,
@@ -609,13 +612,16 @@ export function registerDefaultCapabilities(
     cancellable: false,
     idempotent: true,
     requiresApproval: false,
-    requiresOwner: false,
+    requiresOwner: true,
     parameters: {
       limit: { type: 'number', description: 'Max history entries.', min: 1, max: 50 },
     },
-    handler(args) {
+    handler(args, ctx) {
       const limit = typeof args.limit === 'number' ? Math.round(args.limit) : 15;
-      const history = listExecutionHistorySync(undefined, limit);
+      if (!ctx.ownerId) {
+        return { ok: false, status: 'failed', errorCode: 'UNAUTHORIZED', message: 'Owner identity required to read skill history.' };
+      }
+      const history = listExecutionHistorySync(undefined, limit, ctx.ownerId);
       return {
         ok: true,
         status: 'completed',

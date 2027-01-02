@@ -15,6 +15,7 @@ data class UrlValidationResult(
 object JarvisConfig {
     const val APP_VERSION: String = BuildConfig.VERSION_NAME
     const val FIRESTORE_DATABASE_ID: String = BuildConfig.FIRESTORE_DATABASE_ID
+    const val FIREBASE_STORAGE_BUCKET: String = BuildConfig.FIREBASE_STORAGE_BUCKET
     const val DEFAULT_API_BASE_URL: String = BuildConfig.JARVIS_API_BASE_URL
 
     val ANDROID_CAPABILITIES: List<String> = listOf(
@@ -73,12 +74,19 @@ object JarvisConfig {
         if (apiKey.isEmpty() || appId.isEmpty() || projectId.isEmpty()) {
             return false
         }
-        val options = FirebaseOptions.Builder()
+        val senderId = BuildConfig.FIREBASE_MESSAGING_SENDER_ID.trim()
+        val optionsBuilder = FirebaseOptions.Builder()
             .setProjectId(projectId)
             .setApplicationId(appId)
             .setApiKey(apiKey)
-            .build()
-        FirebaseApp.initializeApp(context.applicationContext, options)
+        if (senderId.isNotEmpty()) {
+            optionsBuilder.setGcmSenderId(senderId)
+        }
+        val storageBucket = FIREBASE_STORAGE_BUCKET.trim()
+        if (storageBucket.isNotEmpty()) {
+            optionsBuilder.setStorageBucket(storageBucket)
+        }
+        FirebaseApp.initializeApp(context.applicationContext, optionsBuilder.build())
         return true
     }
 }

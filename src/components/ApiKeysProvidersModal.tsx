@@ -9,6 +9,8 @@ import type {
   TelemetrySummary,
   TextProviderId,
 } from '../types/jarvis';
+import { getWebAuthHeaders } from '../lib/firebase';
+import { CredentialSetupGuide } from './ui/CredentialSetupGuide';
 
 interface ApiKeysProvidersModalProps {
   open: boolean;
@@ -124,7 +126,12 @@ export function ApiKeysProvidersModal({
 
   const refreshDiagnostics = useCallback(async () => {
     try {
-      const res = await fetch('/api/providers/diagnostics', { cache: 'no-store' });
+      const headers = await getWebAuthHeaders();
+      const res = await fetch('/api/providers/diagnostics', {
+        cache: 'no-store',
+        credentials: 'include',
+        headers,
+      });
       if (!res.ok) return;
       const data = await res.json();
       if (data.status) {
@@ -172,9 +179,11 @@ export function ApiKeysProvidersModal({
     setGlobalNotice(null);
     setBusySlot('routing');
     try {
+      const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/providers/routing', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify(patch),
       });
       const data = await res.json().catch(() => ({}));
@@ -197,7 +206,12 @@ export function ApiKeysProvidersModal({
   const handleResetSessionTelemetry = async () => {
     setBusySlot('reset-telemetry');
     try {
-      const res = await fetch('/api/ai/telemetry/reset-session', { method: 'POST' });
+      const headers = await getWebAuthHeaders();
+      const res = await fetch('/api/ai/telemetry/reset-session', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.telemetry) {
         setTelemetry(data.telemetry as TelemetrySummary);
@@ -210,9 +224,11 @@ export function ApiKeysProvidersModal({
   const handleToggleOpenRouterOnline = async (enabled: boolean) => {
     setBusySlot('openrouter-online');
     try {
+      const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/providers/select', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({ openRouterOnlineEnabled: enabled }),
       });
       const data = await res.json().catch(() => ({}));
@@ -259,9 +275,11 @@ export function ApiKeysProvidersModal({
               model: entry.defaultModel ? modelDrafts[slot]?.trim() || undefined : undefined,
             };
 
+      const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/providers/key', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
@@ -295,9 +313,11 @@ export function ApiKeysProvidersModal({
     const slot = entry.slot;
     setBusySlot(`test-${slot}`);
     try {
+      const headers = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/providers/test', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
           slot,
           apiKey: slot !== 'ollama' ? keyDrafts[slot]?.trim() || undefined : undefined,
@@ -323,7 +343,12 @@ export function ApiKeysProvidersModal({
   const handleClearSlot = async (slot: KeySlotId | 'ollama') => {
     setBusySlot(`clear-${slot}`);
     try {
-      const res = await fetch(`/api/providers/key/${slot}`, { method: 'DELETE' });
+      const headers = await getWebAuthHeaders();
+      const res = await fetch(`/api/providers/key/${slot}`, {
+        method: 'DELETE',
+        credentials: 'include',
+        headers,
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setFeedback(slot, 'err', data.error || 'Could not clear key.');
@@ -342,6 +367,7 @@ export function ApiKeysProvidersModal({
   const providers = status?.providers ?? [];
   const textProviders = providers.filter((p) => p.slot !== 'tavily' && p.slot !== 'serper');
   const searchFallbacks = providers.filter((p) => p.slot === 'tavily' || p.slot === 'serper');
+  const isAccountVault = status?.vaultMode === 'account-encrypted';
   const isLocalVault = status?.vaultMode === 'local-encrypted';
   const searchList = status?.webSearchProviders ?? [];
 
@@ -418,7 +444,17 @@ export function ApiKeysProvidersModal({
             </div>
             <div className="font-mono text-[11px] text-on-surface-variant mt-0.5 truncate">
               {entry.configured
-                ? `Active: ${entry.maskedKey}${entry.source === 'vault' ? ' (local vault)' : entry.source === 'session' ? ' (session)' : ''}`
+                ? `Active: ${entry.maskedKey}${
+                    entry.source === 'account'
+                      ? ' (account vault)'
+                      : entry.source === 'vault'
+                        ? ' (local vault)'
+                        : entry.source === 'session'
+                          ? ' (session)'
+                          : entry.source === 'env'
+                            ? ' (server .env)'
+                            : ''
+                  }`
                 : 'No key saved'}
             </div>
           </div>
@@ -663,15 +699,53 @@ export function ApiKeysProvidersModal({
                   lock
                 </span>
                 <p className="font-body text-[12px] text-on-surface-variant">
-                  {isLocalVault
-                    ? 'Stored in an AES-256-GCM encrypted local file — never in localStorage, Firestore, or Git. Keys are only marked Verified after a real model response passes.'
-                    : 'Stored in your isolated encrypted server session cookie — never shared or saved in localStorage. Keys are only marked Verified after a real model response passes.'}
+                  {isAccountVault
+                    ? 'Stored in an AES-256-GCM account-scoped encrypted vault shared across your signed-in Web, Windows, and Android devices — never in localStorage, Firestore, or Git. Keys are only marked Verified after a real model response passes.'
+                    : isLocalVault
+                      ? 'Stored in an AES-256-GCM encrypted local file — never in localStorage, Firestore, or Git. Keys are only marked Verified after a real model response passes.'
+                      : 'Stored in your isolated encrypted server session cookie — never shared or saved in localStorage. Keys are only marked Verified after a real model response passes.'}
                 </p>
               </div>
               <span className="font-mono text-[10px] font-semibold text-secondary uppercase tracking-wider whitespace-nowrap shrink-0">
-                {isLocalVault ? 'Local Vault' : 'Isolated Session'}
+                {isAccountVault ? 'Account Vault' : isLocalVault ? 'Local Vault' : 'Isolated Session'}
               </span>
             </div>
+
+            <CredentialSetupGuide
+              title="Beginner guide: Where to get your AI & search API keys"
+              summary="Get a free or paid key in under 2 minutes, paste it below, Save, and click Test."
+              steps={[
+                {
+                  title: 'Google Gemini (recommended for text + live voice)',
+                  detail: 'Sign in to Google AI Studio, click "Get API key" → "Create API key", copy the AIza… key, paste into the Gemini slot, click Save, then Test.',
+                  linkUrl: 'https://aistudio.google.com/apikey',
+                  linkLabel: 'Google AI Studio',
+                },
+                {
+                  title: 'OpenRouter (best for free & multi-model fallback)',
+                  detail: 'Create an account at OpenRouter, generate a key, paste it in OpenRouter, and turn on "Free-only mode" above if you only want :free models.',
+                  linkUrl: 'https://openrouter.ai/keys',
+                  linkLabel: 'OpenRouter Keys',
+                },
+                {
+                  title: 'Groq, OpenAI, or Anthropic Claude (optional backups)',
+                  detail: 'Create a key in your provider dashboard, paste it into the matching slot, and pick it as Secondary or Tertiary in the routing chain above.',
+                  linkUrl: 'https://console.groq.com/keys',
+                  linkLabel: 'Groq Console',
+                },
+                {
+                  title: 'Web Search (Tavily or Serper — optional)',
+                  detail: 'Add a Tavily or Serper key if you want live web lookups when using non-Gemini models.',
+                  linkUrl: 'https://app.tavily.com/home',
+                  linkLabel: 'Tavily Dashboard',
+                },
+                {
+                  title: 'Local / Offline AI with Ollama (no key needed)',
+                  detail: 'Run Ollama locally and keep the base URL as http://localhost:11434/v1. Only works when Jarvis runs on the same machine as Ollama.',
+                },
+              ]}
+              securityNote="Always click Save before Test. Never share API keys in chat prompts — keys pasted into the slots below are encrypted server-side and masked automatically."
+            />
 
             {/* Routing Chain (Primary / Secondary / Tertiary / Free-Only) */}
             <div className="rounded-xl bg-surface-container-low border border-outline-variant p-4 flex flex-col gap-3">

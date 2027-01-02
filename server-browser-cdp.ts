@@ -2280,3 +2280,114 @@ export class BrowserConnectionManager implements BrowserExecutionProvider {
 }
 
 export const sharedBrowserCdpManager = new BrowserConnectionManager();
+
+const MAX_CDP_OWNERS = 32;
+
+export class OwnerBrowserCdpRegistry {
+  private managers = new Map<string, { manager: BrowserConnectionManager; lastUsedAt: number; unsub?: () => void }>();
+  private maxOwners: number;
+  private onCreate?: (ownerId: string, manager: BrowserConnectionManager) => (() => void) | void;
+
+  constructor(maxOwners = MAX_CDP_OWNERS) {
+    this.maxOwners = Math.max(2, maxOwners);
+  }
+
+  setOnCreate(cb: ((ownerId: string, manager: BrowserConnectionManager) => (() => void) | void) | undefined): void {
+    this.onCreate = cb;
+  }
+
+  private assertValidOwner(ownerId: string): string {
+    const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!clean) {
+      throw new Error('Owner identity is required for Browser CDP access.');
+    }
+    return clean;
+  }
+
+  getExistingForOwner(ownerId: string): BrowserConnectionManager | null {
+    const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!clean) return null;
+    const entry = this.managers.get(clean);
+    if (!entry) return null;
+    entry.lastUsedAt = Date.now();
+    this.managers.delete(clean);
+    this.managers.set(clean, entry);
+    return entry.manager;
+  }
+
+  getForOwner(ownerId: string): BrowserConnectionManager {
+    const clean = this.assertValidOwner(ownerId);
+    const existing = this.managers.get(clean);
+    if (existing) {
+      existing.lastUsedAt = Date.now();
+      this.managers.delete(clean);
+      this.managers.set(clean, existing);
+      return existing.manager;
+    }
+
+    if (this.managers.size >= this.maxOwners) {
+      // Evict the oldest disconnected manager first; otherwise oldest entry
+      let evictKey: string | null = null;
+      for (const [k, entry] of this.managers.entries()) {
+        if (!entry.manager.getStatus().connected) {
+          evictKey = k;
+          break;
+        }
+      }
+      if (!evictKey) {
+        evictKey = this.managers.keys().next().value ?? null;
+      }
+      if (evictKey) {
+        const evicted = this.managers.get(evictKey);
+        this.managers.delete(evictKey);
+        if (evicted) {
+          try { evicted.unsub?.(); } catch { /* ignore */ }
+          void evicted.manager.disconnect().catch(() => undefined);
+        }
+      }
+    }
+
+    const manager = new BrowserConnectionManager();
+    const unsub = this.onCreate ? this.onCreate(clean, manager) || undefined : undefined;
+    this.managers.set(clean, { manager, lastUsedAt: Date.now(), unsub });
+    return manager;
+  }
+
+  async disconnectOwner(ownerId: string): Promise<void> {
+    const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!clean) return;
+    const entry = this.managers.get(clean);
+    if (!entry) return;
+    this.managers.delete(clean);
+    try { entry.unsub?.(); } catch { /* ignore */ }
+    await entry.manager.disconnect().catch(() => undefined);
+  }
+
+  getOwnerCount(): number {
+    return this.managers.size;
+  }
+
+  getAggregateMetrics() {
+    let connectedSessions = 0;
+    let totalScreenshots = 0;
+    let totalAiCalls = 0;
+    let totalEventsEmitted = 0;
+    for (const entry of this.managers.values()) {
+      const m = entry.manager.getMetrics();
+      if (m.connected) connectedSessions += 1;
+      totalScreenshots += m.screenshots;
+      totalAiCalls += m.aiCalls;
+      totalEventsEmitted += m.eventsEmitted;
+    }
+    return {
+      activeOwners: this.managers.size,
+      connectedSessions,
+      screenshots: totalScreenshots,
+      aiCalls: totalAiCalls,
+      eventsEmitted: totalEventsEmitted,
+    };
+  }
+}
+
+export const sharedBrowserCdpRegistry = new OwnerBrowserCdpRegistry();
+

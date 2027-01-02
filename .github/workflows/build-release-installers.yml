@@ -1,0 +1,190 @@
+name: Build & Release Unsigned Installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (e.g. v0.7.3-test). Leave empty to only upload downloadable artifacts.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Windows Installer (Unsigned NSIS)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run frontend type-check & build check
+        run: npm run lint
+
+      - name: Build unsigned Windows NSIS installer
+        shell: pwsh
+        run: |
+          ./scripts/build_windows_installer.ps1 -ExpectedVersion "0.7.3"
+          $outDir = "release-windows"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $exes = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction Stop
+          if ($exes.Count -eq 0) {
+            throw "No NSIS .exe installer was generated."
+          }
+          $sums = @()
+          foreach ($f in $exes) {
+            $destName = $f.Name -replace '\.exe$', '-unsigned-test.exe'
+            $destPath = Join-Path $outDir $destName
+            Copy-Item -Path $f.FullName -Destination $destPath -Force
+            $hash = (Get-FileHash -Path $destPath -Algorithm SHA256).Hash.ToLower()
+            $sums += "$hash  $destName"
+          }
+          $sums | Set-Content -Path (Join-Path $outDir "SHA256SUMS-windows.txt") -Encoding ascii
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-windows-unsigned
+          path: release-windows/*
+          if-no-files-found: error
+          retention-days: 30
+
+  build-android:
+    name: Build Android APK (Debug Test Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      JARVIS_API_BASE_URL: ${{ vars.JARVIS_API_BASE_URL || 'https://ais-pre-m5lozbabhq4iwh6e2tf4pg-1033376688213.asia-southeast1.run.app' }}
+      JARVIS_FIREBASE_PROJECT_ID: ${{ vars.JARVIS_FIREBASE_PROJECT_ID }}
+      JARVIS_FIRESTORE_DATABASE_ID: ${{ vars.JARVIS_FIRESTORE_DATABASE_ID }}
+      JARVIS_FIREBASE_API_KEY: ${{ vars.JARVIS_FIREBASE_API_KEY }}
+      JARVIS_FIREBASE_APP_ID: ${{ vars.JARVIS_FIREBASE_APP_ID }}
+      JARVIS_FIREBASE_SENDER_ID: ${{ vars.JARVIS_FIREBASE_SENDER_ID }}
+      JARVIS_FIREBASE_STORAGE_BUCKET: ${{ vars.JARVIS_FIREBASE_STORAGE_BUCKET }}
+      JARVIS_GOOGLE_WEB_CLIENT_ID: ${{ vars.JARVIS_GOOGLE_WEB_CLIENT_ID }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Build Android debug APK (installable without custom signing keystore)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Stage APK and SHA-256 checksum
+        run: |
+          mkdir -p release-android
+          APK=$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "No debug APK generated." >&2
+            exit 1
+          fi
+          DEST="release-android/JARVIS-android-unsigned-test.apk"
+          cp "$APK" "$DEST"
+          (cd release-android && sha256sum JARVIS-android-unsigned-test.apk > SHA256SUMS-android.txt)
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-android-unsigned
+          path: release-android/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+    steps:
+      - name: Checkout repository (for release notes context)
+        uses: actions/checkout@v4
+
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+
+      - name: Combine checksums & write release notes
+        run: |
+          cat release-dist/SHA256SUMS-*.txt > release-dist/SHA256SUMS.txt
+          cat > /tmp/release_notes.md << 'EOF'
+          ## J.A.R.V.I.S. Unsigned Test Builds (Windows & Android)
+
+          These are **unsigned/debug test builds** intended for direct download and personal testing. Every user signs in with their own account and adds their own API keys inside the app. No private server secrets are embedded in these installers.
+
+          ### Downloads
+          - **Windows 10/11**: `*-unsigned-test.exe` (NSIS installer; per-user install, no Rust/Node required)
+          - **Android 8.0+**: `JARVIS-android-unsigned-test.apk` (debug-signed test APK for sideloading)
+          - **Checksums**: `SHA256SUMS.txt`
+
+          ### First-Install Notes
+          - **Windows SmartScreen**: Because this test build is unsigned, Windows may display *"Windows protected your PC"*. Click **More info → Run anyway** only if you trust this repository.
+          - **Android**: Allow **Install unknown apps** for your browser or file manager when prompted to install the APK.
+
+          ### First-Run Setup
+          1. Launch J.A.R.V.I.S. and sign in with your own account.
+          2. Open **Settings → AI Providers → Manage keys & routing** and follow the built-in **Setup guide** to add your own API key (e.g. Google Gemini, OpenRouter free tier, Groq, OpenAI, or Anthropic).
+          3. (Optional) Connect Gmail, Telegram Bot API, WhatsApp Business, Social OAuth, or Desktop/Android Hands using the built-in **Setup guide** in each section.
+          EOF
+
+      - name: Create or update GitHub Release
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-dist/* --clobber
+            gh release edit "$RELEASE_TAG" --notes-file /tmp/release_notes.md --prerelease
+          else
+            gh release create "$RELEASE_TAG" release-dist/* \
+              --title "J.A.R.V.I.S. $RELEASE_TAG (Unsigned Test Builds)" \
+              --notes-file /tmp/release_notes.md \
+              --prerelease
+          fi

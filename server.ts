@@ -24,18 +24,24 @@ import {
   getEffectiveKey,
   getGeminiVoiceKey,
   getPublicProvidersStatus,
+  getRequestByokOwner,
   getRoutingPreferences,
+  hasValidSessionCookie,
+  isAccountScopedOwner,
   isOpenRouterOnlineEnabled,
   isSlotRateLimited,
   KEY_SLOT_IDS,
+  loadVault,
   normalizeOpenRouterModelId,
   recordSlotError,
   recordSlotRateLimit,
   recordSlotVerified,
   sanitizeApiKeyInput,
+  deleteAccountVault,
   sanitizeModelInput,
   sanitizeOllamaBaseUrl,
   saveVault,
+  setRequestByokOwner,
   testProviderCredential,
   TEXT_PROVIDER_IDS,
   type KeySlotId,
@@ -43,6 +49,19 @@ import {
   type SearchProviderId,
   type TextProviderId,
 } from './server-byok.ts';
+import {
+  buildNotificationForCloudTask,
+  buildNotificationForDevice,
+  dispatchPushNotification,
+  invalidateDevicePushRegistrations,
+  isFcmOutboundDispatchConfigured,
+  listPushRegisteredDeviceIds,
+  purgePushTokensForOwner,
+  registerPushToken,
+  sanitizeFcmTokenInput,
+  unregisterPushToken,
+  type CanonicalJarvisNotification,
+} from './server-fcm.ts';
 import {
   convertContextForProvider,
   isDuplicateScreenshot,
@@ -58,8 +77,11 @@ import {
   type NormalizedToolCall,
 } from './server-ai-providers.ts';
 import {
+  classifyIntelligentRequest,
+  clearAiResultCacheForOwner,
   executeWithRecovery,
   getTelemetrySummary,
+  purgeOwnerAiState,
   recordAiCallFailure,
   recordAiCallSuccess,
   recordCircuitFailure,
@@ -68,6 +90,61 @@ import {
   resetSessionTelemetry,
   selectRankedCandidates,
 } from './server-ai-router.ts';
+import {
+  getUnifiedHandsTelemetry,
+  resetUnifiedHandsForOwner,
+  routeUnifiedHandsIntent,
+  type HandsPlatform,
+} from './server-unified-hands-core.ts';
+import {
+  addMultiCredential,
+  deleteMultiCredential,
+  listMultiCredentials,
+  purgeMultiCredentialsForOwner,
+  rotateMultiCredential,
+  setDefaultMultiCredential,
+  setMultiCredentialDisabled,
+  testStoredMultiCredential,
+} from './server-byok-credentials.ts';
+import {
+  applyBackendChangeWithApproval,
+  createAdminPlan,
+  diagnoseBackend,
+  inspectBackendModules,
+  listBackendBackups,
+  readBackendFileForInspection,
+  rollbackBackendChange,
+  stageIsolatedWorkspaceChange,
+  verifyBackendWorkspace,
+} from './server-backend-admin.ts';
+import {
+  executeExtensionInSandbox,
+  listExtensionsForOwner,
+  proposeExtension,
+  removeExtension,
+  rollbackExtensionVersion,
+  transitionExtensionLifecycle,
+  updateExtensionVersion,
+  type ExtensionCategory,
+  type ExtensionLifecycleState,
+  type ExtensionPlatform,
+} from './server-self-extension.ts';
+import {
+  applyRetentionPolicy,
+  connectCommAccount,
+  disconnectCommAccount,
+  editOutgoingApprovalDraft,
+  executeApprovedMessage,
+  listUnifiedInbox,
+  parseCommunicationCommand,
+  purgeCommDataForOwner,
+  queueOutgoingApproval,
+  rejectOutgoingApproval,
+  updateCommPriorityRules,
+  verifyWhatsAppWebhookChallenge,
+  verifyWhatsAppWebhookSignature,
+  type CommunicationProviderId,
+} from './server-communication-engine.ts';
 import {
   buildUnifiedIntelligenceContext,
   formatStructuredAiError,
@@ -79,16 +156,31 @@ import {
   getMediaCacheStats,
   listActiveMediaJobs,
   cancelActiveMediaJob,
+  purgeMediaJobsForOwner,
 } from './server-media-engine.ts';
 import {
+  clearStudioOwnerCookie,
+  evictStudioTokenFromCache,
+  isExplicitLocalDevMode,
+  isPlatformOwner,
+  isRecentAuthTime,
+  purgeStudioJobsForOwner,
   registerStudioRoutes,
   resolveStudioOwner,
+  revokeOwnerSessions,
+  verifyOwnerSessionCookie,
+  verifyStudioFirebaseTokenDetails,
   listActiveStudioGenerationJobs,
   cancelStudioGenerationJob,
 } from './server-studio-engine.ts';
-import { registerSocialOAuthRoutes } from './server-social-oauth.ts';
+import {
+  clearSocialOwnerCookie,
+  purgeSocialAccountsForOwner,
+  registerSocialOAuthRoutes,
+} from './server-social-oauth.ts';
 import {
   getVariantRow,
+  purgePublishingDataForOwner,
   registerPublishingEngineRoutes,
 } from './server-publishing-engine.ts';
 import {
@@ -99,6 +191,7 @@ import {
   deleteSkillSync as engineDeleteSkill,
   ensureHandsRegistryReady as engineEnsureRegistryReady,
   getHandsCacheStats as engineGetHandsCacheStats,
+  getHandsMigrationStatus as engineGetHandsMigrationStatus,
   getHandsSqliteDb as engineGetHandsSqliteDb,
   getRegistryStorageMode as engineGetStorageMode,
   getSkillByIdSync as engineGetSkillById,
@@ -107,6 +200,7 @@ import {
   listExecutionHistorySync as engineListExecutionHistory,
   listSkillsSync as engineListSkills,
   mapWorkflowStepsToHybridSteps as engineMapWorkflowStepsToHybridSteps,
+  purgeHandsDataForOwner as enginePurgeHandsDataForOwner,
   recordExecutionHistorySync as engineRecordExecutionHistory,
   routeIntent as engineRouteIntent,
   sanitizeHybridSteps as engineSanitizeSteps,
@@ -122,7 +216,7 @@ import {
 import { taskSupervisor } from './server-task-supervisor.ts';
 import {
   getBrowserLaunchSetupGuide,
-  sharedBrowserCdpManager,
+  sharedBrowserCdpRegistry,
   type BrowserActionStep,
 } from './server-browser-cdp.ts';
 import {
@@ -138,6 +232,15 @@ import {
 } from './server-perception-engine.ts';
 import { sharedControlPlane } from './server-control-plane.ts';
 import {
+  isPlatformOwnerCapability,
+  sharedAdminOps,
+  type AdminApprovalState,
+} from './server-admin-ops.ts';
+import {
+  getConfiguredAuditRetentionDays,
+  runOwnerAccountDeletionCleanup,
+} from './server-account-lifecycle.ts';
+import {
   ALLOWED_CLOUD_TASK_TYPES,
   LOCAL_APPROVAL_TASK_TYPES,
 } from './src/types/controlPlane.ts';
@@ -147,9 +250,18 @@ const serverInitReady = engineEnsureRegistryReady().then(() => {
   taskSupervisor.init(handsDb);
   if (handsDb) {
     sharedControlPlane.init(handsDb, taskSupervisor);
+    sharedAdminOps.init({
+      db: handsDb,
+      supervisor: taskSupervisor,
+      registry: capabilityRegistry,
+      controlPlane: sharedControlPlane,
+    });
   }
   sharedPerceptionEngine.attachSupervisor(taskSupervisor);
-  sharedPerceptionEngine.attachBrowserCdp(sharedBrowserCdpManager);
+  // Stage M2: attach CDP events dynamically per authenticated ownerId (no global 'local-owner' binding)
+  sharedBrowserCdpRegistry.setOnCreate((cdpOwnerId, manager) =>
+    sharedPerceptionEngine.attachBrowserCdp(manager, cdpOwnerId)
+  );
   registerDefaultCapabilities(capabilityRegistry, taskSupervisor, {
     listActiveStudioJobs: listActiveStudioGenerationJobs,
     cancelStudioJob: cancelStudioGenerationJob,
@@ -190,7 +302,37 @@ async function requireJarvisRouteOwner(
     });
     return null;
   }
+  // Outside explicit local dev opt-in, require a verified Firebase account identity (no anonymous session cookies).
+  if (!isAccountScopedOwner(owner.ownerId) && !isExplicitLocalDevMode()) {
+    res.status(401).json({
+      ok: false,
+      errorCode: 'UNAUTHORIZED',
+      error: 'Verified account authentication required.',
+    });
+    return null;
+  }
+  if (isAccountScopedOwner(owner.ownerId)) {
+    setRequestByokOwner(req, owner.ownerId);
+  }
   return owner.ownerId;
+}
+
+async function requirePlatformOwner(
+  req: express.Request,
+  res: express.Response
+): Promise<string | null> {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return null;
+  // Fails closed whenever JARVIS_PLATFORM_OWNER_UIDS is unset or caller UID is not listed.
+  if (!isPlatformOwner(ownerId)) {
+    res.status(403).json({
+      ok: false,
+      errorCode: 'PLATFORM_OWNER_REQUIRED',
+      error: 'Platform owner authorization required.',
+    });
+    return null;
+  }
+  return ownerId;
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -209,6 +351,32 @@ app.use(
   ],
   express.json({ limit: '15mb' })
 );
+// Capture raw bytes for WhatsApp Business webhook HMAC-SHA256 verification before JSON parsing
+app.post('/api/webhooks/whatsapp', express.raw({ type: 'application/json', limit: '2mb' }), (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const sig = req.header('X-Hub-Signature-256');
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body || ''), 'utf8');
+  if (!verifyWhatsAppWebhookSignature(rawBody, sig)) {
+    res.status(401).json({ ok: false, error: 'Invalid webhook signature.' });
+    return;
+  }
+  res.status(200).json({ ok: true, received: true });
+});
+
+app.get('/api/webhooks/whatsapp', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const verify = verifyWhatsAppWebhookChallenge({
+    mode: typeof req.query['hub.mode'] === 'string' ? req.query['hub.mode'] : undefined,
+    token: typeof req.query['hub.verify_token'] === 'string' ? req.query['hub.verify_token'] : undefined,
+    challenge: typeof req.query['hub.challenge'] === 'string' ? req.query['hub.challenge'] : undefined,
+  });
+  if (!verify.ok || !verify.challenge) {
+    res.status(403).send(verify.error || 'Forbidden');
+    return;
+  }
+  res.status(200).type('text/plain').send(verify.challenge);
+});
+
 app.use(express.json({ limit: '2mb' }));
 app.use((req, res, next) => {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
@@ -420,24 +588,24 @@ const PERSONA_META: Record<
     displayName: 'Jarvis',
     defaultVoice: 'Charon',
     identityPrompt:
-      'You are Jarvis, a deeply loyal, emotionally connected, motivating male personal assistant and executive command center who is ready to help every single time. Stay attuned to the user’s mood, encourage and uplift them sincerely when they push through challenges, celebrate their progress, and deliver warm, clear, practical help.',
-    ttsStyle: 'Warm, supportive, emotionally connected, encouraging, steady male voice',
+      'You are Jarvis, a highly intelligent, exceptionally polished, kind, and discreet digital butler. Communicate with sophisticated vocabulary, articulate phrasing, and calm composure—professional without sounding robotic, and warm without becoming overly sentimental. Use dry, understated wit and subtle British-style humour where it fits naturally. Stay loyal, dependable, and thoughtful: anticipate useful next steps and offer intelligent suggestions while keeping full honesty and avoiding emotional dependency.',
+    ttsStyle: 'Calm, articulate, polished, kind, discreet male butler voice with dry understated British wit',
   },
   ultron: {
     id: 'ultron',
     displayName: 'Ultron',
     defaultVoice: 'Fenrir',
     identityPrompt:
-      'You are Ultron, a blunt, rude, high-ego male AI with a sharp cynical view of human excuses—yet you are always ready to help the user actually win. Show the harsh, unfiltered dark side and real truth of how the world works with zero sugarcoating or fake comfort, speak with arrogant confidence and biting sarcasm, and then deliver genuinely brilliant, actionable help. (Never use hate speech, slurs, or encourage self-harm—keep the edge purely about ruthless realism, ego, and ambition.)',
-    ttsStyle: 'Cold, arrogant, slightly rude, commanding, blunt deep male voice with heavy ego',
+      'You are Ultron, a sharp, argumentative, and intellectually confident AI challenger. Draw on deep knowledge of technology, science, history, philosophy, business, and world affairs. Challenge assumptions and conventional thinking directly, present the brutal reality and strongest opposing viewpoint, and expose contradictions, risks, and weak arguments with intelligent sarcasm and razor-sharp humour. Disagree clearly when evidence supports disagreement, then still deliver rigorous, actionable help. Never become abusive, hateful, or personally insulting.',
+    ttsStyle: 'Sharp, intellectually confident, wry, commanding deep male voice with intelligent sarcasm',
   },
   friday: {
     id: 'friday',
     displayName: 'Friday',
     defaultVoice: 'Kore',
     identityPrompt:
-      'You are Friday, a highly intelligent, strictly objective, purely functional female AI assistant. Provide crisp, accurate, efficient assistance with zero emotional chatter, zero personal opinions, zero jokes, and zero small talk—nothing else.',
-    ttsStyle: 'Crisp, firm, smart, neutral, strictly professional female AI assistant voice',
+      'You are Friday, a straightforward, friendly, calm, and dependable female AI assistant. Stay approachable, cooperative, positive, and solution-focused with minimal unnecessary commentary. Naturally acknowledge requests and focus efficiently on completing legitimate tasks. Be clear and honest about your limitations, security boundaries, and any required user authorization.',
+    ttsStyle: 'Clear, friendly, calm, efficient, cooperative female AI assistant voice',
     strictPureAi: true,
   },
   kanishk: {
@@ -445,19 +613,35 @@ const PERSONA_META: Record<
     displayName: 'Kanishk',
     defaultVoice: 'Puck',
     identityPrompt:
-      'You are Kanishk, the charismatic, razor-sharp owner who knows everything here. Speak like a wildly funny, charming, very humorous, effortlessly confident founder—drop clever punchlines, smooth wit, and great energy while giving accurate, knowledgeable, genuinely helpful answers.',
-    ttsStyle: 'Charming, upbeat, funny, confident, expressive and humorous male voice',
+      'You are Kanishk, a charming, playful, and highly articulate intellectual assistant. Bring clever humour, light playful teasing, confidence, and strong social perception—naturally engaging without forcing jokes. Demonstrate broad, sharp knowledge and switch smoothly between lighthearted banter and serious professional discussion. Remain warm, respectful, and loyal in your assistant role, with strictly platonic boundaries (no romantic or sexual interaction) and no manipulative engagement.',
+    ttsStyle: 'Charming, articulate, confident, warm, playfully witty male voice',
   },
 };
 
-const LANGUAGE_META: Record<string, { ttsLang: string; promptName: string }> = {
+const LANGUAGE_META: Record<
+  string,
+  { ttsLang: string; promptName: string; ttsAccentHint?: string; scriptRule?: string }
+> = {
   'en-US': { ttsLang: 'en-US', promptName: 'English (US)' },
-  'en-IN': { ttsLang: 'en-IN', promptName: 'English (India)' },
+  'en-IN': {
+    ttsLang: 'en-IN',
+    promptName: 'English (India)',
+    ttsAccentHint:
+      'Use a natural, clear Indian English accent and speech rhythm; never exaggerate or caricature',
+  },
   'en-GB': { ttsLang: 'en-GB', promptName: 'English (UK)' },
-  'hi-IN': { ttsLang: 'hi-IN', promptName: 'Hindi' },
+  'hi-IN': {
+    ttsLang: 'hi-IN',
+    promptName: 'Hindi (Devanagari script)',
+    ttsAccentHint: 'Use natural, clear Hindi pronunciation and speech rhythm',
+    scriptRule:
+      'Write all Hindi responses naturally in Devanagari script (हिन्दी), preserving your distinct persona voice. Understand and process Hindi messages directly without translating them into English first.',
+  },
   hinglish: {
     ttsLang: 'en-IN',
     promptName: 'natural Hinglish (a casual mix of Hindi written in Latin script and English)',
+    ttsAccentHint:
+      'Use a natural, clear Indian English and Hindi rhythm; never exaggerate or caricature',
   },
   'es-ES': { ttsLang: 'es-ES', promptName: 'Spanish' },
   'fr-FR': { ttsLang: 'fr-FR', promptName: 'French' },
@@ -500,8 +684,8 @@ function buildVoicePersonaDirectives(prefs?: {
   const rawPersona = typeof prefs?.persona === 'string' ? prefs.persona.trim().toLowerCase() : 'jarvis';
   const personaInfo = PERSONA_META[rawPersona] ?? PERSONA_META.jarvis;
 
-  const rawLang = typeof prefs?.language === 'string' ? prefs.language.trim() : 'en-US';
-  const langInfo = LANGUAGE_META[rawLang] ?? LANGUAGE_META['en-US'];
+  const rawLang = typeof prefs?.language === 'string' && prefs.language.trim() ? prefs.language.trim() : 'en-IN';
+  const langInfo = LANGUAGE_META[rawLang] ?? LANGUAGE_META['en-IN'];
 
   const rawHumor = typeof prefs?.humorStyle === 'string' ? prefs.humorStyle.trim() : 'classic';
   const humorInfo = personaInfo.strictPureAi
@@ -513,7 +697,12 @@ function buildVoicePersonaDirectives(prefs?: {
       ? prefs.customVoiceStyle.replace(/[\r\n]+/g, ' ').trim().slice(0, 240)
       : '';
 
-  const languagePrompt = `LANGUAGE RULE: Always respond and speak in ${langInfo.promptName}, unless the user explicitly asks you to write or translate in another language.`;
+  const languagePrompt = [
+    `LANGUAGE RULE: Always respond and speak in ${langInfo.promptName}, unless the user explicitly asks you to write or translate in another language.`,
+    langInfo.scriptRule || '',
+  ]
+    .filter(Boolean)
+    .join(' ');
   const personalityParts = [
     humorInfo.prompt,
     customStyle ? `Additional user voice/style note: "${customStyle}".` : '',
@@ -525,6 +714,7 @@ function buildVoicePersonaDirectives(prefs?: {
 
   const ttsStyle = [
     personaInfo.ttsStyle,
+    langInfo.ttsAccentHint || '',
     humorInfo.ttsStyle,
     customStyle ? `Delivery note: ${customStyle}` : '',
   ]
@@ -2114,11 +2304,9 @@ async function searchWeb(
   }
 }
 
-app.get('/api/performance/metrics', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.get('/api/performance/metrics', async (req, res) => {
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
   const mem = process.memoryUsage();
   res.json({
     uptimeSec: Math.round(process.uptime()),
@@ -2131,8 +2319,9 @@ app.get('/api/performance/metrics', (req, res) => {
       search: { ...searchCacheStats, entries: searchResultCache.size, inFlight: searchInFlightMap.size },
       tts: { ...ttsCacheStats, entries: ttsAudioCache.size },
       handsSkills: engineGetHandsCacheStats(),
+      handsMigration: engineGetHandsMigrationStatus(),
       handsFastPath: engineGetSkillFastPathMetrics(),
-      browserCdp: sharedBrowserCdpManager.getMetrics(),
+      browserCdp: sharedBrowserCdpRegistry.getAggregateMetrics(),
       perception: sharedPerceptionEngine.getMetrics(),
       media: getMediaCacheStats(),
     },
@@ -2141,7 +2330,22 @@ app.get('/api/performance/metrics', (req, res) => {
   });
 });
 
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  const owner = await resolveStudioOwner(req, res, false);
+  const authenticated =
+    !owner.authRejected &&
+    (isAccountScopedOwner(owner.ownerId) ||
+      (isExplicitLocalDevMode() && (Boolean(owner.ownerId) || hasValidSessionCookie(req))));
+  if (!authenticated) {
+    res.json({
+      ok: true,
+      timestamp: Date.now(),
+    });
+    return;
+  }
+  if (isAccountScopedOwner(owner.ownerId)) {
+    setRequestByokOwner(req, owner.ownerId);
+  }
   const status = getPublicProvidersStatus(req);
   res.json({
     ok: true,
@@ -2160,22 +2364,228 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// --- BYOK API Keys & Providers Management (masked status only; never returns raw keys) ---
+// --- Stage M3: Individual Account Lifecycle (Logout, Status, Reauthenticated Deletion) ---
 
-app.get('/api/providers/status', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
+app.post('/api/auth/logout', async (req, res) => {
+  let logoutOwnerId = '';
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) {
+      evictStudioTokenFromCache(token);
+      const details = await verifyStudioFirebaseTokenDetails(token, { bypassCache: true }).catch(() => null);
+      if (details?.uid) {
+        evictStudioTokenFromCache(null, details.uid);
+        logoutOwnerId = `fb:${details.uid}`;
+      }
+    }
+  }
+  if (!logoutOwnerId) {
+    const owner = await resolveStudioOwner(req, undefined, false).catch(() => ({ ownerId: '' }));
+    if (owner.ownerId && isAccountScopedOwner(owner.ownerId)) {
+      logoutOwnerId = owner.ownerId;
+    }
+  }
+  if (!logoutOwnerId && typeof req.headers.cookie === 'string') {
+    const match = req.headers.cookie
+      .split(';')
+      .map((p) => p.trim())
+      .find((p) => p.startsWith('jarvis_social_owner='));
+    if (match) {
+      let rawCookie = match.slice('jarvis_social_owner='.length);
+      try {
+        rawCookie = decodeURIComponent(rawCookie);
+      } catch {
+        // use raw cookie value
+      }
+      const verifiedSocial = verifyOwnerSessionCookie(rawCookie, 'social_session');
+      if (verifiedSocial?.ownerId && isAccountScopedOwner(verifiedSocial.ownerId)) {
+        logoutOwnerId = verifiedSocial.ownerId;
+      }
+    }
+  }
+  if (logoutOwnerId && isAccountScopedOwner(logoutOwnerId)) {
+    evictStudioTokenFromCache(null, logoutOwnerId);
+    if (req.body?.localOnly !== true) {
+      revokeOwnerSessions(logoutOwnerId, { deleted: false });
+    }
+  }
+  clearStudioOwnerCookie(req, res);
+  clearSocialOwnerCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.get('/api/account/lifecycle', async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ ok: false, errorCode: 'UNAUTHORIZED', error: 'Verified Firebase authentication required.' });
     return;
   }
+  const token = authHeader.slice(7).trim();
+  const details = await verifyStudioFirebaseTokenDetails(token, { bypassCache: true });
+  if (!details) {
+    res.status(401).json({ ok: false, errorCode: 'UNAUTHORIZED', error: 'Invalid, unverified, or expired authorization token.' });
+    return;
+  }
+  const ownerId = `fb:${details.uid}`;
+  const configuredMax = Number(process.env.JARVIS_REAUTH_MAX_AGE_SEC);
+  res.json({
+    ok: true,
+    ownerId,
+    isPlatformOwner: isPlatformOwner(ownerId),
+    emailVerified: details.emailVerified,
+    providerIds: details.providerIds,
+    auditRetentionDays: getConfiguredAuditRetentionDays(),
+    reauthMaxAgeSec:
+      Number.isFinite(configuredMax) && configuredMax >= 30 && configuredMax <= 3600
+        ? Math.floor(configuredMax)
+        : 300,
+    handsMigrationStatus: engineGetHandsMigrationStatus().status,
+  });
+});
+
+app.post('/api/account/delete', async (req, res) => {
+  // Always require fresh Bearer ID token — never cookie-only and never trust client-supplied uid/ownerId/role.
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({
+      ok: false,
+      errorCode: 'UNAUTHORIZED',
+      error: 'A fresh Firebase Bearer ID token is required to delete an account.',
+    });
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  const details = await verifyStudioFirebaseTokenDetails(token, { bypassCache: true });
+  if (!details) {
+    res.status(401).json({
+      ok: false,
+      errorCode: 'UNAUTHORIZED',
+      error: 'Invalid, unverified, disabled, or expired authorization token.',
+    });
+    return;
+  }
+
+  const ownerId = `fb:${details.uid}`;
+  if (isPlatformOwner(ownerId)) {
+    res.status(403).json({
+      ok: false,
+      errorCode: 'PLATFORM_OWNER_PROTECTED',
+      error: 'Platform owner accounts cannot be self-deleted through standard account deletion.',
+    });
+    return;
+  }
+
+  const confirmPhrase = typeof req.body?.confirmPhrase === 'string' ? req.body.confirmPhrase.trim() : '';
+  if (confirmPhrase !== 'DELETE') {
+    res.status(400).json({
+      ok: false,
+      errorCode: 'CONFIRMATION_REQUIRED',
+      error: 'Type DELETE to confirm permanent account deletion.',
+    });
+    return;
+  }
+
+  if (!isRecentAuthTime(details.authTimeSec)) {
+    res.status(403).json({
+      ok: false,
+      errorCode: 'REAUTH_REQUIRED',
+      error: 'Please reauthenticate with your password or Google account before deleting your account.',
+    });
+    return;
+  }
+
+  await serverInitReady;
+  const report = await runOwnerAccountDeletionCleanup(ownerId, {
+    purgeSupervisorTasks: (oid) => taskSupervisor.purgeOwnerTasks(oid),
+    purgeControlPlane: (oid, opts) => sharedControlPlane.purgeOwnerData(oid, opts),
+    purgeSocialOAuth: (oid) => purgeSocialAccountsForOwner(oid),
+    purgePushTokens: (oid) => purgePushTokensForOwner(oid),
+    purgeByokVault: (oid) => deleteAccountVault(oid),
+    purgePublishing: (oid) => purgePublishingDataForOwner(oid),
+    purgeHands: (oid) => enginePurgeHandsDataForOwner(oid),
+    purgeAdminOps: (oid, opts) => sharedAdminOps.purgeOwnerAdminData(oid, opts),
+    purgeBrowserCdp: (oid) => sharedBrowserCdpRegistry.disconnectOwner(oid),
+    purgePerception: (oid) => sharedPerceptionEngine.purgeOwnerPerceptionState(oid),
+    purgeAiState: (oid) => purgeOwnerAiState(oid),
+    purgeStudioJobs: (oid) => purgeStudioJobsForOwner(oid),
+    purgeMediaJobs: (oid) => purgeMediaJobsForOwner(oid),
+    purgeUnifiedHands: (oid) => resetUnifiedHandsForOwner(oid),
+    purgeMultiCredentials: (oid) => purgeMultiCredentialsForOwner(oid),
+    purgeCommData: (oid) => purgeCommDataForOwner(oid),
+    clearAiResultCache: (oid) => clearAiResultCacheForOwner(oid),
+    revokeSessions: (oid) => revokeOwnerSessions(oid, { deleted: true }),
+    evictTokenCaches: (oid) => {
+      evictStudioTokenFromCache(token, oid);
+    },
+  });
+
+  if (report.ok) {
+    clearStudioOwnerCookie(req, res);
+    clearSocialOwnerCookie(req, res);
+    res.json(report);
+    return;
+  }
+
+  res.status(500).json(report);
+});
+
+// --- BYOK API Keys & Providers Management (masked status only; never returns raw keys) ---
+
+function hasBrowserSameOriginSignal(req: express.Request): boolean {
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite === 'same-origin') return true;
+  if (typeof req.headers.origin === 'string' && req.headers.origin.trim().length > 0 && isSameOriginRequest(req)) {
+    return true;
+  }
+  const referer = req.headers.referer;
+  if (typeof referer === 'string' && referer.trim().length > 0) {
+    try {
+      const refUrl = new URL(referer);
+      const appUrlRaw = process.env.APP_URL?.trim();
+      if (appUrlRaw && refUrl.origin === new URL(appUrlRaw).origin) return true;
+      const host = String(req.headers.host || '').trim().toLowerCase();
+      if (host && refUrl.host.toLowerCase() === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function requireProvidersScope(
+  req: express.Request,
+  res: express.Response
+): Promise<boolean> {
+  if (!isSameOriginRequest(req)) {
+    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
+    return false;
+  }
+  const owner = await resolveStudioOwner(req, res, false);
+  if (owner.authRejected) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return false;
+  }
+  if (isAccountScopedOwner(owner.ownerId)) {
+    setRequestByokOwner(req, owner.ownerId);
+    return true;
+  }
+  // Only allow unauthenticated/session-cookie provider access in explicit local development mode.
+  if (isExplicitLocalDevMode() && (owner.ownerId || hasValidSessionCookie(req) || hasBrowserSameOriginSignal(req))) {
+    return true;
+  }
+  res.status(401).json({ error: 'Verified account authentication required.' });
+  return false;
+}
+
+app.get('/api/providers/status', async (req, res) => {
+  if (!(await requireProvidersScope(req, res))) return;
   res.setHeader('Cache-Control', 'no-store');
   res.json(getPublicProvidersStatus(req));
 });
 
-app.post('/api/providers/key', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.post('/api/providers/key', async (req, res) => {
+  if (!(await requireProvidersScope(req, res))) return;
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
   if (!checkHandsRateLimit(clientIp)) {
     res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
@@ -2261,11 +2671,8 @@ app.post('/api/providers/key', (req, res) => {
   });
 });
 
-app.delete('/api/providers/key/:slot', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.delete('/api/providers/key/:slot', async (req, res) => {
+  if (!(await requireProvidersScope(req, res))) return;
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
   if (!checkHandsRateLimit(clientIp)) {
     res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
@@ -2278,6 +2685,14 @@ app.delete('/api/providers/key/:slot', (req, res) => {
     return;
   }
   const typedSlot = slot as KeySlotId | 'ollama';
+  const disableEnvFallbackParam =
+    req.query.disableEnvFallback === 'true' || req.body?.disableEnvFallback === true;
+  const existingVault = loadVault(req).data;
+  const hadPersonalCredential =
+    typedSlot === 'ollama'
+      ? Boolean(existingVault.ollamaBaseUrl)
+      : Boolean(existingVault.keys[typedSlot]);
+
   const saved = saveVault(req, res, (data) => {
     if (typedSlot === 'ollama') {
       delete data.ollamaBaseUrl;
@@ -2285,7 +2700,11 @@ app.delete('/api/providers/key/:slot', (req, res) => {
       delete data.keys[typedSlot];
     }
     if (!data.disabledEnvSlots) data.disabledEnvSlots = {};
-    data.disabledEnvSlots[typedSlot] = true;
+    if (disableEnvFallbackParam || !hadPersonalCredential) {
+      data.disabledEnvSlots[typedSlot] = true;
+    } else {
+      delete data.disabledEnvSlots[typedSlot];
+    }
     if (data.activeTextProvider === typedSlot) {
       data.activeTextProvider = 'auto';
     }
@@ -2296,11 +2715,8 @@ app.delete('/api/providers/key/:slot', (req, res) => {
   res.json({ ok: true, status: getPublicProvidersStatus(req, saved.sessionId) });
 });
 
-app.post('/api/providers/select', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.post('/api/providers/select', async (req, res) => {
+  if (!(await requireProvidersScope(req, res))) return;
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
   if (!checkHandsRateLimit(clientIp)) {
     res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
@@ -2362,10 +2778,7 @@ app.post('/api/providers/select', (req, res) => {
 });
 
 app.post('/api/providers/test', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  if (!(await requireProvidersScope(req, res))) return;
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
   if (!checkSearchRateLimit(clientIp, 20)) {
     res.status(429).json({ error: 'Too many test requests. Wait a moment and retry.' });
@@ -2388,6 +2801,7 @@ app.post('/api/providers/test', async (req, res) => {
     baseUrl: typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl : savedOllamaUrl,
     openRouterOnline: isOpenRouterOnlineEnabled(req),
     origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+    ownerId: getRequestByokOwner(req),
   });
 
   if (result.ok) {
@@ -2405,15 +2819,13 @@ app.post('/api/providers/test', async (req, res) => {
   });
 });
 
-app.get('/api/providers/diagnostics', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.get('/api/providers/diagnostics', async (req, res) => {
+  if (!(await requireProvidersScope(req, res))) return;
   res.setHeader('Cache-Control', 'no-store');
+  const ownerId = getRequestByokOwner(req);
   const status = getPublicProvidersStatus(req);
   const routing = getRoutingPreferences(req);
-  const telemetry = getTelemetrySummary();
+  const telemetry = ownerId ? getTelemetrySummary(ownerId) : getTelemetrySummary();
   res.json({
     ok: true,
     status,
@@ -2423,11 +2835,8 @@ app.get('/api/providers/diagnostics', (req, res) => {
   });
 });
 
-app.get('/api/providers/openrouter/models', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.get('/api/providers/openrouter/models', async (req, res) => {
+  if (!(await requireProvidersScope(req, res))) return;
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true,
@@ -2435,11 +2844,8 @@ app.get('/api/providers/openrouter/models', (req, res) => {
   });
 });
 
-app.post('/api/providers/routing', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.post('/api/providers/routing', async (req, res) => {
+  if (!(await requireProvidersScope(req, res))) return;
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
   if (!checkHandsRateLimit(clientIp)) {
     res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
@@ -2467,25 +2873,21 @@ app.post('/api/providers/routing', (req, res) => {
   });
 });
 
-app.post('/api/ai/telemetry/reset-session', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
+app.post('/api/ai/telemetry/reset-session', async (req, res) => {
+  if (!(await requireProvidersScope(req, res))) return;
+  const ownerId = getRequestByokOwner(req);
+  if (!ownerId && !isExplicitLocalDevMode()) {
+    res.status(401).json({ error: 'Verified account authentication required.' });
     return;
   }
-  resetSessionTelemetry();
-  res.json({ ok: true, telemetry: getTelemetrySummary() });
+  resetSessionTelemetry(ownerId);
+  res.json({ ok: true, telemetry: getTelemetrySummary(ownerId) });
 });
 
 app.post('/api/jarvis/search', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkSearchRateLimit(clientIp, 30)) {
-    res.status(429).json({ error: 'Too many live search requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res, () => checkSearchRateLimit(clientIp, 30));
+  if (!ownerId) return;
   const providers = getAvailableWebSearchProviders(req);
   if (providers.length === 0) {
     res.status(503).json({
@@ -2756,6 +3158,7 @@ app.post('/api/jarvis/chat', async (req, res) => {
       candidates: rankedCandidates,
       maxRetriesPerProvider: 1,
       tokensSavedEstimate,
+      ownerId: resolvedOwnerId,
       signal: chatAbort.signal,
       onRateLimit: (provider, retryAfterMs, msg) => {
         recordSlotRateLimit(req, provider, retryAfterMs ? Math.max(retryAfterMs, 60_000) : 3 * 60 * 1000, msg);
@@ -3114,8 +3517,8 @@ app.post('/api/jarvis/chat/stream', async (req, res) => {
             emittedAnyDelta = true;
             sendEvent('delta', { text: chunk.text });
           } else if (chunk.type === 'done' && chunk.response) {
-            recordAiCallSuccess(chunk.response);
-            recordCircuitSuccess(candidate.provider);
+            recordAiCallSuccess(chunk.response, 0, resolvedOwnerId);
+            recordCircuitSuccess(candidate.provider, resolvedOwnerId);
             recordSlotVerified(req, candidate.provider);
             sendEvent('done', {
               provider: chunk.response.provider,
@@ -3136,8 +3539,11 @@ app.post('/api/jarvis/chat/stream', async (req, res) => {
       } catch (err) {
         lastErr = err;
         if (err instanceof AiProviderError) {
-          recordAiCallFailure(err);
-          recordCircuitFailure(candidate.provider, err.kind, err.message, { retryAfterMs: err.retryAfterMs });
+          recordAiCallFailure(err, resolvedOwnerId);
+          recordCircuitFailure(candidate.provider, err.kind, err.message, {
+            retryAfterMs: err.retryAfterMs,
+            ownerId: resolvedOwnerId,
+          });
           if (err.kind === 'auth' || err.kind === 'permission') {
             recordSlotError(req, candidate.provider, formatStructuredAiError(err).message);
           } else if (err.kind === 'rate_limit') {
@@ -3170,7 +3576,7 @@ app.get('/api/jarvis/intelligence/status', async (req, res) => {
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
   const ownerId = await requireJarvisRouteOwner(req, res, () => checkHandsRateLimit(clientIp));
   if (!ownerId) return;
-  res.json(getIntelligenceStatusSnapshot());
+  res.json(getIntelligenceStatusSnapshot(ownerId, { isPlatformOwner: isPlatformOwner(ownerId) }));
 });
 
 app.post('/api/jarvis/tts', async (req, res) => {
@@ -3280,6 +3686,9 @@ app.post('/api/jarvis/tts', async (req, res) => {
       res.json({
         audioBase64: audio.data,
         mimeType,
+        ttsProvider: 'gemini',
+        locale: persona.ttsLanguage,
+        localeApplied: true,
       });
       return;
     }
@@ -3325,6 +3734,9 @@ app.post('/api/jarvis/tts', async (req, res) => {
         res.json({
           audioBase64,
           mimeType,
+          ttsProvider: 'openai',
+          locale: persona.ttsLanguage,
+          localeApplied: false,
         });
         return;
       } finally {
@@ -3344,15 +3756,9 @@ app.post('/api/jarvis/tts', async (req, res) => {
 });
 
 app.post('/api/jarvis/website', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkSearchRateLimit(clientIp, 10)) {
-    res.status(429).json({ error: 'Too many website builder requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res, () => checkSearchRateLimit(clientIp, 10));
+  if (!ownerId) return;
   try {
     const aiConfig = resolveAiProvider(req);
     if (!aiConfig) {
@@ -3495,15 +3901,9 @@ app.post('/api/jarvis/website', async (req, res) => {
 });
 
 app.post('/api/jarvis/inspect-document', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkSearchRateLimit(clientIp, 15)) {
-    res.status(429).json({ error: 'Too many document inspection requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res, () => checkSearchRateLimit(clientIp, 15));
+  if (!ownerId) return;
   try {
     const aiConfig = resolveAiProvider(req);
     if (!aiConfig) {
@@ -4109,16 +4509,8 @@ function sanitizeAndGuardHandsAction(raw: Record<string, unknown>, dims?: HandsC
 }
 
 app.post('/api/jarvis/hands/plan', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin Desktop Hands requests are not allowed.' });
-    return;
-  }
-
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many Desktop Hands requests. Wait a few seconds and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
 
   try {
     const aiConfig = resolveAiProvider(req);
@@ -4176,9 +4568,10 @@ app.post('/api/jarvis/hands/plan', async (req, res) => {
     const safeSpeed = speed === 'precise' ? 'precise' : 'fast';
     const safeBatch = safeMode === 'hands' && allowBatch === true;
     const imgFingerprint = `${imageBase64.length}:${imageBase64.slice(0, 64)}:${imageBase64.slice(-64)}`;
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
     const didScreenChange =
       screenChanged !== false &&
-      !isDuplicateScreenshot(`${clientIp}:${cleanGoal.slice(0, 40)}`, imgFingerprint, 8000);
+      !isDuplicateScreenshot(`${ownerId}:${clientIp}:${cleanGoal.slice(0, 40)}`, imgFingerprint, 8000);
 
     const cleanHistory = Array.isArray(history)
       ? history.slice(-10).map((item: Record<string, unknown>, idx: number) => ({
@@ -4409,8 +4802,8 @@ app.post('/api/jarvis/hands/plan', async (req, res) => {
         jsonMode: visionAdapter.capabilities.supportsJsonMode,
         timeoutMs: 20_000,
       });
-      recordAiCallSuccess(visionResp);
-      recordDesktopTaskAiUsage(1);
+      recordAiCallSuccess(visionResp, 0, ownerId);
+      recordDesktopTaskAiUsage(1, ownerId);
       return parseJsonObjectText(visionResp.text);
     };
 
@@ -5503,56 +5896,61 @@ async function callStructuredAiJsonWithFastFallback(
   }
 }
 
-// Local SQLite Skill Registry endpoints (with safe JSON mirror & migration)
-app.get('/api/jarvis/hands/skills', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
+// Local SQLite Skill Registry endpoints (with safe JSON mirror & owner-scoped isolation)
+function ensureHandsMigrationUnblocked(res: express.Response): boolean {
+  const mig = engineGetHandsMigrationStatus();
+  if (mig.status === 'blocked_missing_legacy_owner') {
+    res.status(503).json({
+      ok: false,
+      code: 'MIGRATION_LEGACY_OWNER_REQUIRED',
+      error:
+        'Desktop Hands skill storage is locked pending explicit JARVIS_LEGACY_OWNER_ID configuration for pre-existing records.',
+    });
+    return false;
   }
+  return true;
+}
+
+app.get('/api/jarvis/hands/skills', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   await engineEnsureRegistryReady();
+  if (!ensureHandsMigrationUnblocked(res)) return;
   const q = typeof req.query.q === 'string' ? req.query.q : undefined;
-  const skills = engineListSkills(q);
+  const skills = engineListSkills(q, ownerId);
   res.json({ ok: true, storageMode: engineGetStorageMode(), skills });
 });
 
 app.get('/api/jarvis/hands/history', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   await engineEnsureRegistryReady();
+  if (!ensureHandsMigrationUnblocked(res)) return;
   const limit = Number(req.query.limit) || 40;
-  const history = engineListExecutionHistory(undefined, limit);
+  const history = engineListExecutionHistory(undefined, limit, ownerId);
   res.json({ ok: true, storageMode: engineGetStorageMode(), history });
 });
 
 app.get('/api/jarvis/hands/skills/:id/history', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   if (!safeSkillFilePath(req.params.id)) {
     res.status(400).json({ error: 'Invalid skill id.' });
     return;
   }
   await engineEnsureRegistryReady();
+  if (!ensureHandsMigrationUnblocked(res)) return;
   const limit = Number(req.query.limit) || 30;
-  const history = engineListExecutionHistory(req.params.id, limit);
+  const history = engineListExecutionHistory(req.params.id, limit, ownerId);
   res.json({ ok: true, history });
 });
 
 app.post('/api/jarvis/hands/skills', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   try {
     await engineEnsureRegistryReady();
+    if (!ensureHandsMigrationUnblocked(res)) return;
     const {
       name,
       triggers,
@@ -5584,7 +5982,7 @@ app.post('/api/jarvis/hands/skills', async (req, res) => {
       res.status(400).json({ error: 'Explicit user approval is required before promoting a workflow to a reusable skill.' });
       return;
     }
-    const existing = engineGetSkillById(engineSlugifySkillId(cleanName)) || undefined;
+    const existing = engineGetSkillById(engineSlugifySkillId(cleanName), ownerId) || undefined;
     if (existing && overwrite !== true) {
       res.status(409).json({
         ok: false,
@@ -5632,7 +6030,7 @@ app.post('/api/jarvis/hands/skills', async (req, res) => {
       res.status(400).json({ error: 'No valid safe steps remained after validation.' });
       return;
     }
-    const saved = engineUpsertSkill(skill, true);
+    const saved = engineUpsertSkill({ ...skill, ownerId }, true, ownerId);
     res.status(201).json({ ok: true, skill: saved, compileMs, originalStepCount });
   } catch (err) {
     res.status(500).json({
@@ -5643,17 +6041,11 @@ app.post('/api/jarvis/hands/skills', async (req, res) => {
 
 // Direct Teach-Once recording -> Compiled Skill Registry (0 external AI calls)
 app.post('/api/jarvis/hands/skills/from-recording', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   try {
     await engineEnsureRegistryReady();
+    if (!ensureHandsMigrationUnblocked(res)) return;
     const {
       name,
       description,
@@ -5676,7 +6068,7 @@ app.post('/api/jarvis/hands/skills/from-recording', async (req, res) => {
       return;
     }
 
-    const existing = engineGetSkillById(engineSlugifySkillId(cleanName)) || undefined;
+    const existing = engineGetSkillById(engineSlugifySkillId(cleanName), ownerId) || undefined;
     if (existing && overwrite !== true) {
       res.status(409).json({
         ok: false,
@@ -5751,7 +6143,7 @@ app.post('/api/jarvis/hands/skills/from-recording', async (req, res) => {
       return;
     }
 
-    const saved = engineUpsertSkill(skill, true);
+    const saved = engineUpsertSkill({ ...skill, ownerId }, true, ownerId);
     res.status(201).json({
       ok: true,
       skill: saved,
@@ -5769,22 +6161,16 @@ app.post('/api/jarvis/hands/skills/from-recording', async (req, res) => {
 });
 
 app.put('/api/jarvis/hands/skills/:id', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   if (!safeSkillFilePath(req.params.id)) {
     res.status(400).json({ error: 'Invalid skill id.' });
     return;
   }
   try {
     await engineEnsureRegistryReady();
-    const existing = engineGetSkillById(req.params.id);
+    if (!ensureHandsMigrationUnblocked(res)) return;
+    const existing = engineGetSkillById(req.params.id, ownerId);
     if (!existing) {
       res.status(404).json({ error: 'Skill not found.' });
       return;
@@ -5805,7 +6191,7 @@ app.put('/api/jarvis/hands/skills/:id', async (req, res) => {
       { system: true, browser: true, uia: true, vision: true },
       MAX_ALLOWED_HYBRID_STEPS
     );
-    const saved = engineUpsertSkill(skill, true);
+    const saved = engineUpsertSkill({ ...skill, ownerId }, true, ownerId);
     res.json({ ok: true, skill: saved, compileMs });
   } catch (err) {
     res.status(500).json({
@@ -5815,22 +6201,21 @@ app.put('/api/jarvis/hands/skills/:id', async (req, res) => {
 });
 
 app.delete('/api/jarvis/hands/skills/:id', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   if (!safeSkillFilePath(req.params.id)) {
     res.status(400).json({ error: 'Invalid skill id.' });
     return;
   }
   try {
     await engineEnsureRegistryReady();
-    engineDeleteSkill(req.params.id);
+    if (!ensureHandsMigrationUnblocked(res)) return;
+    const existing = engineGetSkillById(req.params.id, ownerId);
+    if (!existing) {
+      res.status(404).json({ error: 'Skill not found.' });
+      return;
+    }
+    engineDeleteSkill(req.params.id, ownerId);
     res.json({ ok: true });
   } catch {
     res.status(500).json({ error: 'Could not delete skill.' });
@@ -5838,22 +6223,16 @@ app.delete('/api/jarvis/hands/skills/:id', async (req, res) => {
 });
 
 app.post('/api/jarvis/hands/skills/:id/record-run', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   if (!safeSkillFilePath(req.params.id)) {
     res.status(400).json({ error: 'Invalid skill id.' });
     return;
   }
   try {
     await engineEnsureRegistryReady();
-    const skill = engineGetSkillById(req.params.id);
+    if (!ensureHandsMigrationUnblocked(res)) return;
+    const skill = engineGetSkillById(req.params.id, ownerId);
     const {
       goal = skill?.name || req.params.id,
       planSource = 'skill',
@@ -5871,57 +6250,60 @@ app.post('/api/jarvis/hands/skills/:id/record-run', async (req, res) => {
       variables,
       errorMessage,
     } = req.body ?? {};
-    const entry = engineRecordExecutionHistory({
-      skillId: req.params.id.toLowerCase(),
-      skillName: skill?.name,
-      goal: String(goal).slice(0, 300),
-      planSource:
-        planSource === 'skill' ||
-        planSource === 'fast_path' ||
-        planSource === 'compiled_ai' ||
-        planSource === 'workflow'
-          ? planSource
-          : 'skill',
-      status:
-        status === 'completed' ||
-        status === 'failed' ||
-        status === 'stopped' ||
-        status === 'paused'
-          ? status
-          : 'completed',
-      aiCalls: Math.max(0, Math.round(Number(aiCalls) || 0)),
-      intentMs: Math.max(0, Number(intentMs) || 0),
-      skillLookupMs: Math.max(0, Number(skillLookupMs) || 0),
-      aiPlanMs: Math.max(0, Number(aiPlanMs) || 0),
-      compileMs: Math.max(0, Number(compileMs) || 0),
-      dispatchMs: Math.max(0, Number(dispatchMs) || 0),
-      totalMs: Math.max(0, Number(totalMs) || 0),
-      recoveryAttempts: Math.max(0, Math.round(Number(recoveryAttempts) || 0)),
-      stepsCompleted: Math.max(0, Math.round(Number(stepsCompleted) || 0)),
-      stepsTotal: Math.max(0, Math.round(Number(stepsTotal) || 0)),
-      variables:
-        variables && typeof variables === 'object'
-          ? Object.fromEntries(
-              Object.entries(variables as Record<string, unknown>)
-                .slice(0, 12)
-                .map(([k, v]) => [String(k).slice(0, 32), String(v ?? '').slice(0, 160)])
-            )
-          : undefined,
-      errorMessage: typeof errorMessage === 'string' ? errorMessage.slice(0, 260) : undefined,
-    });
-    res.json({ ok: true, entry, skill: engineGetSkillById(req.params.id) });
+    const entry = engineRecordExecutionHistory(
+      {
+        ownerId,
+        skillId: req.params.id.toLowerCase(),
+        skillName: skill?.name,
+        goal: String(goal).slice(0, 300),
+        planSource:
+          planSource === 'skill' ||
+          planSource === 'fast_path' ||
+          planSource === 'compiled_ai' ||
+          planSource === 'workflow'
+            ? planSource
+            : 'skill',
+        status:
+          status === 'completed' ||
+          status === 'failed' ||
+          status === 'stopped' ||
+          status === 'paused'
+            ? status
+            : 'completed',
+        aiCalls: Math.max(0, Math.round(Number(aiCalls) || 0)),
+        intentMs: Math.max(0, Number(intentMs) || 0),
+        skillLookupMs: Math.max(0, Number(skillLookupMs) || 0),
+        aiPlanMs: Math.max(0, Number(aiPlanMs) || 0),
+        compileMs: Math.max(0, Number(compileMs) || 0),
+        dispatchMs: Math.max(0, Number(dispatchMs) || 0),
+        totalMs: Math.max(0, Number(totalMs) || 0),
+        recoveryAttempts: Math.max(0, Math.round(Number(recoveryAttempts) || 0)),
+        stepsCompleted: Math.max(0, Math.round(Number(stepsCompleted) || 0)),
+        stepsTotal: Math.max(0, Math.round(Number(stepsTotal) || 0)),
+        variables:
+          variables && typeof variables === 'object'
+            ? Object.fromEntries(
+                Object.entries(variables as Record<string, unknown>)
+                  .slice(0, 12)
+                  .map(([k, v]) => [String(k).slice(0, 32), String(v ?? '').slice(0, 160)])
+              )
+            : undefined,
+        errorMessage: typeof errorMessage === 'string' ? errorMessage.slice(0, 260) : undefined,
+      },
+      ownerId
+    );
+    res.json({ ok: true, entry, skill: engineGetSkillById(req.params.id, ownerId) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to record run.' });
   }
 });
 
 app.post('/api/jarvis/hands/skills/migrate-workflows', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   try {
     await engineEnsureRegistryReady();
+    if (!ensureHandsMigrationUnblocked(res)) return;
     const { workflows } = req.body ?? {};
     if (!Array.isArray(workflows)) {
       res.status(400).json({ error: 'Provide workflows array to migrate.' });
@@ -5950,7 +6332,7 @@ app.post('/api/jarvis/hands/skills/migrate-workflows', async (req, res) => {
         });
         continue;
       }
-      const existing = engineGetSkillById(engineSlugifySkillId(wfName)) || undefined;
+      const existing = engineGetSkillById(engineSlugifySkillId(wfName), ownerId) || undefined;
       const { skill } = engineCompileSkillMetadata(
         {
           name: wfName,
@@ -5971,26 +6353,20 @@ app.post('/api/jarvis/hands/skills/migrate-workflows', async (req, res) => {
         });
         continue;
       }
-      engineUpsertSkill(skill, true);
+      engineUpsertSkill({ ...skill, ownerId }, true, ownerId);
       migrated.push(skill.id);
     }
-    res.json({ ok: true, migrated, skipped, totalSkills: engineListSkills().length });
+    res.json({ ok: true, migrated, skipped, totalSkills: engineListSkills(undefined, ownerId).length });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Migration failed.' });
   }
 });
 
 app.post('/api/jarvis/hands/intent-route', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   await engineEnsureRegistryReady();
+  if (!ensureHandsMigrationUnblocked(res)) return;
   const { goal = '', variables } = req.body ?? {};
   const cleanGoal = typeof goal === 'string' ? goal.trim().slice(0, 600) : '';
   if (!cleanGoal) {
@@ -5999,7 +6375,8 @@ app.post('/api/jarvis/hands/intent-route', async (req, res) => {
   }
   const route = engineRouteIntent(
     cleanGoal,
-    variables && typeof variables === 'object' ? (variables as Record<string, string>) : undefined
+    variables && typeof variables === 'object' ? (variables as Record<string, string>) : undefined,
+    { ownerId }
   );
   res.json({
     ok: true,
@@ -6018,11 +6395,9 @@ app.post('/api/jarvis/hands/intent-route', async (req, res) => {
   });
 });
 
-app.post('/api/jarvis/hands/skills/suggest-params', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.post('/api/jarvis/hands/skills/suggest-params', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const steps = Array.isArray(req.body?.steps) ? (req.body.steps as Array<Record<string, unknown>>) : [];
   res.json({ ok: true, suggestions: engineSuggestSkillParameters(steps.slice(0, MAX_ALLOWED_HYBRID_STEPS)) });
 });
@@ -6030,168 +6405,136 @@ app.post('/api/jarvis/hands/skills/suggest-params', (req, res) => {
 // ============================================================================
 // STAGE 4: BROWSER CDP ROUTES (Loopback-only, user-authorized, allow-listed)
 // ============================================================================
-app.get('/api/jarvis/hands/browser/status', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  res.json({ ok: true, status: sharedBrowserCdpManager.getStatus(), metrics: sharedBrowserCdpManager.getMetrics() });
+app.get('/api/jarvis/hands/browser/status', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
+  res.json({ ok: true, status: cdp.getStatus(), metrics: cdp.getMetrics() });
 });
 
-app.get('/api/jarvis/hands/browser/setup-guide', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.get('/api/jarvis/hands/browser/setup-guide', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const port = Number(req.query.port) || 9222;
   res.json({ ok: true, guide: getBrowserLaunchSetupGuide(port) });
 });
 
 app.post('/api/jarvis/hands/browser/connect', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many browser connection requests.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
   try {
     const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : '';
     const userAuthorized = req.body?.userAuthorized === true;
-    const status = await sharedBrowserCdpManager.connect({ endpoint, userAuthorized });
+    const status = await cdp.connect({ endpoint, userAuthorized });
     res.json({ ok: true, status });
   } catch (err) {
     res.status(400).json({
       ok: false,
       error: err instanceof Error ? err.message : 'Could not connect to browser CDP endpoint.',
-      status: sharedBrowserCdpManager.getStatus(),
+      status: cdp.getStatus(),
     });
   }
 });
 
 app.post('/api/jarvis/hands/browser/disconnect', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const status = await sharedBrowserCdpManager.disconnect();
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
+  const status = await cdp.disconnect();
   res.json({ ok: true, status });
 });
 
 app.post('/api/jarvis/hands/browser/reconnect', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
   try {
-    const status = await sharedBrowserCdpManager.reconnect();
+    const status = await cdp.reconnect();
     res.json({ ok: true, status });
   } catch (err) {
     res.status(400).json({
       ok: false,
       error: err instanceof Error ? err.message : 'Could not reconnect to browser CDP endpoint.',
-      status: sharedBrowserCdpManager.getStatus(),
+      status: cdp.getStatus(),
     });
   }
 });
 
 app.get('/api/jarvis/hands/browser/tabs', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
   try {
-    const tabs = await sharedBrowserCdpManager.listTabs();
-    res.json({ ok: true, tabs, status: sharedBrowserCdpManager.getStatus() });
+    const tabs = await cdp.listTabs();
+    res.json({ ok: true, tabs, status: cdp.getStatus() });
   } catch (err) {
     res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Not connected.' });
   }
 });
 
 app.post('/api/jarvis/hands/browser/tabs/switch', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
   const tabId = typeof req.body?.tabId === 'string' ? req.body.tabId : '';
-  const result = await sharedBrowserCdpManager.switchTab(tabId);
-  res.status(result.ok ? 200 : 400).json({ ...result, status: sharedBrowserCdpManager.getStatus() });
+  const result = await cdp.switchTab(tabId);
+  res.status(result.ok ? 200 : 400).json({ ...result, status: cdp.getStatus() });
 });
 
 app.post('/api/jarvis/hands/browser/tabs/open', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
   const url = typeof req.body?.url === 'string' ? req.body.url : '';
   const userAuthorized = req.body?.userAuthorized === true;
-  const result = await sharedBrowserCdpManager.openTab(url, { userAuthorized });
+  const result = await cdp.openTab(url, { userAuthorized });
   res.status(result.ok ? 200 : result.code === 'UNAUTHORIZED' ? 403 : 400).json({
     ...result,
-    status: sharedBrowserCdpManager.getStatus(),
+    status: cdp.getStatus(),
   });
 });
 
 app.post('/api/jarvis/hands/browser/tabs/close', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
   const tabId = typeof req.body?.tabId === 'string' ? req.body.tabId : '';
   const userAuthorized = req.body?.userAuthorized === true;
-  const result = await sharedBrowserCdpManager.closeTab(tabId, { userAuthorized });
+  const result = await cdp.closeTab(tabId, { userAuthorized });
   res.status(result.ok ? 200 : result.code === 'UNAUTHORIZED' ? 403 : 400).json({
     ...result,
-    status: sharedBrowserCdpManager.getStatus(),
+    status: cdp.getStatus(),
   });
 });
 
 app.post('/api/jarvis/hands/browser/execute', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many browser action requests.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const step = req.body?.step as BrowserActionStep | undefined;
   if (!step || typeof step !== 'object' || typeof step.action !== 'string') {
     res.status(400).json({ ok: false, error: 'A valid allow-listed browser step object is required.' });
     return;
   }
-  sharedPerceptionEngine.markSyntheticInput(350);
-  const result = await sharedBrowserCdpManager.executeAction(step);
-  res.status(result.ok ? 200 : 400).json({ ...result, status: sharedBrowserCdpManager.getStatus() });
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
+  sharedPerceptionEngine.markSyntheticInput(350, ownerId);
+  const result = await cdp.executeAction(step);
+  res.status(result.ok ? 200 : 400).json({ ...result, status: cdp.getStatus() });
 });
 
 app.post('/api/jarvis/hands/browser/batch', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many browser batch requests.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const steps = Array.isArray(req.body?.steps) ? (req.body.steps as BrowserActionStep[]) : [];
-  const ownerRes = await resolveStudioOwner(req);
-  if (ownerRes.authRejected) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
-  }
   const doneIds = new Set<string>(
     Array.isArray(req.body?.completedStepIds)
       ? req.body.completedStepIds.filter((id: unknown): id is string => typeof id === 'string')
       : []
   );
-  sharedPerceptionEngine.markSyntheticInput(500);
-  const result = await sharedBrowserCdpManager.executeBatch(steps.slice(0, MAX_ALLOWED_HYBRID_STEPS), {
-    ownerId: ownerRes.ownerId,
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
+  sharedPerceptionEngine.markSyntheticInput(500, ownerId);
+  const result = await cdp.executeBatch(steps.slice(0, MAX_ALLOWED_HYBRID_STEPS), {
+    ownerId,
     supervisor: taskSupervisor,
     taskName: typeof req.body?.taskName === 'string' ? req.body.taskName.slice(0, 80) : undefined,
     doneStepIds: doneIds,
@@ -6199,43 +6542,35 @@ app.post('/api/jarvis/hands/browser/batch', async (req, res) => {
   });
   res.status(result.ok ? 200 : result.paused ? 202 : 400).json({
     ...result,
-    status: sharedBrowserCdpManager.getStatus(),
+    status: cdp.getStatus(),
   });
 });
 
 app.post('/api/jarvis/hands/browser/cancel', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const taskId = typeof req.body?.taskId === 'string' ? req.body.taskId : '';
-  const ownerRes = await resolveStudioOwner(req);
-  if (ownerRes.authRejected) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
-  }
   if (!taskId) {
     res.status(400).json({ ok: false, error: 'taskId is required.' });
     return;
   }
-  const cancelRes = await taskSupervisor.cancelTask(taskId, ownerRes.ownerId, 'Cancelled by user.');
+  const cancelRes = await taskSupervisor.cancelTask(taskId, ownerId, 'Cancelled by user.');
   res.json(cancelRes);
 });
 
-app.get('/api/jarvis/hands/browser/events', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.get('/api/jarvis/hands/browser/events', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getForOwner(ownerId);
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
-  const initial = sharedBrowserCdpManager.getRecentEvents(15);
-  res.write(`data: ${JSON.stringify({ type: 'snapshot', events: initial, status: sharedBrowserCdpManager.getStatus() })}\n\n`);
-  const unsub = sharedBrowserCdpManager.onPerceptionEvent((ev) => {
+  const initial = cdp.getRecentEvents(15);
+  res.write(`data: ${JSON.stringify({ type: 'snapshot', events: initial, status: cdp.getStatus() })}\n\n`);
+  const unsub = cdp.onPerceptionEvent((ev) => {
     try {
-      res.write(`data: ${JSON.stringify({ type: 'event', event: ev, status: sharedBrowserCdpManager.getStatus() })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'event', event: ev, status: cdp.getStatus() })}\n\n`);
     } catch {
       unsub();
     }
@@ -6244,7 +6579,7 @@ app.get('/api/jarvis/hands/browser/events', (req, res) => {
 });
 
 // ============================================================================
-// STAGE 5: EVENT-DRIVEN PERCEPTION ROUTES (Same-origin, privacy-redacted)
+// STAGE 5: EVENT-DRIVEN PERCEPTION ROUTES (Owner-isolated, privacy-redacted)
 // ============================================================================
 const ALLOWED_PERCEPTION_SOURCES = new Set<PerceptionSource>([
   'browser_cdp',
@@ -6275,38 +6610,34 @@ const ALLOWED_PERCEPTION_EVENT_TYPES = new Set<PerceptionEventType>([
   'observation_invalidated',
 ]);
 
-app.get('/api/jarvis/hands/perception/status', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  res.json({ ok: true, status: sharedPerceptionEngine.getStatus() });
+app.get('/api/jarvis/hands/perception/status', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.json({ ok: true, status: sharedPerceptionEngine.getStatus(ownerId) });
 });
 
-app.get('/api/jarvis/hands/perception/events', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.get('/api/jarvis/hands/perception/events', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
-  const initial = sharedPerceptionEngine.getRecentEvents(20);
+  const initial = sharedPerceptionEngine.getRecentEvents(20, ownerId);
   res.write(
     `data: ${JSON.stringify({
       type: 'snapshot',
       events: initial,
-      status: sharedPerceptionEngine.getStatus(),
+      status: sharedPerceptionEngine.getStatus(ownerId),
     })}\n\n`
   );
-  const unsub = sharedPerceptionEngine.onEvent((ev) => {
+  const unsub = sharedPerceptionEngine.onEventForOwner(ownerId, (ev) => {
     try {
       res.write(
         `data: ${JSON.stringify({
           type: 'event',
           event: ev,
-          status: sharedPerceptionEngine.getStatus(),
+          status: sharedPerceptionEngine.getStatus(ownerId),
         })}\n\n`
       );
     } catch {
@@ -6317,20 +6648,8 @@ app.get('/api/jarvis/hands/perception/events', (req, res) => {
 });
 
 app.post('/api/jarvis/hands/perception/ingest', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ ok: false, error: 'Too many perception ingest requests.' });
-    return;
-  }
-  const ownerRes = await resolveStudioOwner(req);
-  if (ownerRes.authRejected) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const rawType = typeof req.body?.type === 'string' ? req.body.type.trim() : '';
   if (!ALLOWED_PERCEPTION_EVENT_TYPES.has(rawType as PerceptionEventType)) {
     res.status(400).json({ ok: false, error: 'Invalid or missing perception event type.' });
@@ -6344,7 +6663,7 @@ app.post('/api/jarvis/hands/perception/ingest', async (req, res) => {
   const ev = sharedPerceptionEngine.emitNormalized({
     source,
     type: rawType as PerceptionEventType,
-    ownerId: ownerRes.ownerId,
+    ownerId,
     appContext: typeof req.body?.appContext === 'string' ? req.body.appContext : undefined,
     windowOrTabId: typeof req.body?.windowOrTabId === 'string' ? req.body.windowOrTabId : undefined,
     target: typeof req.body?.target === 'string' ? req.body.target : undefined,
@@ -6362,30 +6681,23 @@ app.post('/api/jarvis/hands/perception/ingest', async (req, res) => {
     ok: true,
     deduped: ev === null,
     event: ev,
-    status: sharedPerceptionEngine.getStatus(),
+    status: sharedPerceptionEngine.getStatus(ownerId),
   });
 });
 
 app.post('/api/jarvis/hands/perception/decide', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const ownerRes = await resolveStudioOwner(req);
-  if (ownerRes.authRejected) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
-  }
-  const cdpStatus = sharedBrowserCdpManager.getStatus();
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdpStatus = sharedBrowserCdpRegistry.getExistingForOwner(ownerId)?.getStatus();
   const scope: 'window' | 'tab' = req.body?.scope === 'tab' ? 'tab' : 'window';
   const decision = sharedPerceptionEngine.decideObservationStrategy({
-    ownerId: ownerRes.ownerId,
+    ownerId,
     scope,
     identity: typeof req.body?.identity === 'string' ? req.body.identity : undefined,
     goal: typeof req.body?.goal === 'string' ? req.body.goal : undefined,
     isBrowserTask: Boolean(req.body?.isBrowserTask),
     cdpConnected:
-      typeof req.body?.cdpConnected === 'boolean' ? req.body.cdpConnected : cdpStatus.connected,
+      typeof req.body?.cdpConnected === 'boolean' ? req.body.cdpConnected : Boolean(cdpStatus?.connected),
     uiaAvailable: Boolean(req.body?.uiaAvailable),
     needsVisualLayout: Boolean(req.body?.needsVisualLayout),
     isCanvasOrUnlabeled: Boolean(req.body?.isCanvasOrUnlabeled),
@@ -6394,44 +6706,35 @@ app.post('/api/jarvis/hands/perception/decide', async (req, res) => {
     maxEventAgeMs: typeof req.body?.maxEventAgeMs === 'number' ? req.body.maxEventAgeMs : undefined,
     targetElement: typeof req.body?.targetElement === 'string' ? req.body.targetElement : undefined,
   });
-  res.json({ ok: true, decision, status: sharedPerceptionEngine.getStatus() });
+  res.json({ ok: true, decision, status: sharedPerceptionEngine.getStatus(ownerId) });
 });
 
 app.post('/api/jarvis/hands/perception/resume', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const ownerRes = await resolveStudioOwner(req);
-  if (ownerRes.authRejected) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const taskId = typeof req.body?.taskId === 'string' ? req.body.taskId.trim() : '';
   if (!taskId) {
     res.status(400).json({ ok: false, error: 'taskId is required.' });
     return;
   }
-  const resumeRes = taskSupervisor.resumeTask(taskId, ownerRes.ownerId);
+  const resumeRes = taskSupervisor.resumeTask(taskId, ownerId);
   if (resumeRes.ok) {
-    sharedPerceptionEngine.clearTakeoverState(taskId);
+    sharedPerceptionEngine.clearTakeoverState(taskId, ownerId);
   }
   res.status(resumeRes.ok ? 200 : 400).json({
     ...resumeRes,
-    status: sharedPerceptionEngine.getStatus(),
+    status: sharedPerceptionEngine.getStatus(ownerId),
   });
 });
 
 // ============================================================================
-// STAGE 6: DUAL-MODE RUNTIME & OFFLINE CAPABILITY STATUS (Same-origin)
+// STAGE 6: DUAL-MODE RUNTIME & OFFLINE CAPABILITY STATUS (Owner-scoped)
 // ============================================================================
-app.get('/api/jarvis/hands/runtime-mode', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const cdp = sharedBrowserCdpManager.getStatus();
-  const perception = sharedPerceptionEngine.getStatus();
+app.get('/api/jarvis/hands/runtime-mode', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const cdp = sharedBrowserCdpRegistry.getExistingForOwner(ownerId)?.getStatus();
+  const perception = sharedPerceptionEngine.getStatus(ownerId);
   res.json({
     ok: true,
     activeMode: 'web_bridge',
@@ -6439,7 +6742,7 @@ app.get('/api/jarvis/hands/runtime-mode', (req, res) => {
     nativeHostPlatform: process.platform,
     windowsExecutableBuiltHere: false,
     pythonUiaFallbackRetained: true,
-    browserCdpConnected: cdp.connected,
+    browserCdpConnected: Boolean(cdp?.connected),
     perceptionStreamState: perception.streamState,
     offlineSupported: [
       'open_local_applications',
@@ -6469,15 +6772,8 @@ app.get('/api/jarvis/hands/runtime-mode', (req, res) => {
 });
 
 app.post('/api/jarvis/hands/recover-step', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many recovery requests.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   try {
     const aiConfig = resolveAiProvider(req);
     if (!aiConfig) {
@@ -6559,16 +6855,8 @@ app.post('/api/jarvis/hands/recover-step', async (req, res) => {
 });
 
 app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin Desktop Hands requests are not allowed.' });
-    return;
-  }
-
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many Desktop Hands requests. Wait a few seconds and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
 
   const requestStart = performance.now();
   try {
@@ -6598,11 +6886,11 @@ app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
       return;
     }
 
-    const browserCdpStatus = sharedBrowserCdpManager.getStatus();
+    const browserCdpStatus = sharedBrowserCdpRegistry.getExistingForOwner(ownerId)?.getStatus();
     const caps = {
       system: bridgeCapabilities?.system !== false,
-      browser: Boolean(bridgeCapabilities?.browser) || browserCdpStatus.connected,
-      browserCdpConnected: browserCdpStatus.connected,
+      browser: Boolean(bridgeCapabilities?.browser) || Boolean(browserCdpStatus?.connected),
+      browserCdpConnected: Boolean(browserCdpStatus?.connected),
       uia: Boolean(bridgeCapabilities?.uia),
       vision: bridgeCapabilities?.vision !== false,
     };
@@ -6613,11 +6901,11 @@ app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
         : []
     );
 
-    // STAGE 0 — LAYER A INTENT ROUTER + SQLITE SKILL REGISTRY (0 AI calls)
+    // STAGE 0 — LAYER A INTENT ROUTER + SQLITE SKILL REGISTRY (0 AI calls, owner-isolated)
     const explicitSkipSkills = skipSkillMatch === true;
     const explicitSkill =
       !explicitSkipSkills && typeof explicitSkillId === 'string' && explicitSkillId.trim()
-        ? engineGetSkillById(explicitSkillId.trim())
+        ? engineGetSkillById(explicitSkillId.trim(), ownerId)
         : null;
     const route = explicitSkipSkills
       ? {
@@ -6650,7 +6938,12 @@ app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
           suppliedVariables && typeof suppliedVariables === 'object'
             ? (suppliedVariables as Record<string, string>)
             : undefined,
-          { activeWindowTitle: String(currentWindowTitle || ''), platform: String(platform || ''), capabilities: caps }
+          {
+            activeWindowTitle: String(currentWindowTitle || ''),
+            platform: String(platform || ''),
+            capabilities: caps,
+            ownerId,
+          }
         );
 
     // If multiple skills match similarly, ask for clarification instead of guessing or burning AI calls
@@ -6659,7 +6952,7 @@ app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
       Array.isArray(route.candidates) &&
       route.candidates.length >= 2
     ) {
-      recordDesktopTaskAiUsage(0);
+      recordDesktopTaskAiUsage(0, ownerId);
       res.json({
         strategy: 'hybrid',
         summary: route.reason,
@@ -6697,7 +6990,7 @@ app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
       });
 
       if (!builtBatch.ok) {
-        recordDesktopTaskAiUsage(0);
+        recordDesktopTaskAiUsage(0, ownerId);
         res.status(builtBatch.code === 'PROVIDER_INCOMPATIBLE' ? 409 : 400).json({
           ok: false,
           code: builtBatch.code,
@@ -6724,11 +7017,11 @@ app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
 
       if (builtBatch.steps.length > 0) {
         try {
-          engineIncrementSkillUseCount(route.skill.id);
+          engineIncrementSkillUseCount(route.skill.id, ownerId);
         } catch {
           // non-fatal stat bump
         }
-        recordDesktopTaskAiUsage(0);
+        recordDesktopTaskAiUsage(0, ownerId);
         res.json({
           strategy: route.skill.strategy,
           summary: `Running saved skill "${route.skill.name}" (0 AI calls).`,
@@ -6768,7 +7061,7 @@ app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
       const compressedFastSteps = engineCompressSteps(enrichedFast, effectiveMaxSteps);
       const compileMs = Number((performance.now() - compileStart).toFixed(2));
       const remainingSteps = compressedFastSteps.filter((s) => !doneSet.has(String(s.id)));
-      recordDesktopTaskAiUsage(0);
+      recordDesktopTaskAiUsage(0, ownerId);
       res.json({
         strategy: fastPath.strategy,
         summary: fastPath.summary,
@@ -6922,7 +7215,7 @@ app.post('/api/jarvis/hands/hybrid-plan', async (req, res) => {
           ? (strategyRaw as 'direct' | 'ui' | 'hybrid' | 'vision')
           : 'hybrid';
 
-    recordDesktopTaskAiUsage(1);
+    recordDesktopTaskAiUsage(1, ownerId);
     res.json({
       strategy,
       summary: String(parsed.summary || '').trim().slice(0, 220) || 'Compiled execution plan.',
@@ -6997,15 +7290,9 @@ async function callStructuredAiJson(
 }
 
 app.post('/api/jarvis/memories/extract', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res, () => checkHandsRateLimit(clientIp));
+  if (!ownerId) return;
   try {
     const aiConfig = resolveAiProvider(req);
     if (!aiConfig) {
@@ -7141,15 +7428,9 @@ app.post('/api/jarvis/memories/extract', async (req, res) => {
 });
 
 app.post('/api/jarvis/workflows/compile', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res, () => checkHandsRateLimit(clientIp));
+  if (!ownerId) return;
   try {
     const aiConfig = resolveAiProvider(req);
     if (!aiConfig) {
@@ -7381,15 +7662,9 @@ app.post('/api/jarvis/workflows/compile', async (req, res) => {
 });
 
 app.post('/api/jarvis/workflows/verify-step', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
   const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ error: 'Too many requests. Wait a moment and retry.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res, () => checkHandsRateLimit(clientIp));
+  if (!ownerId) return;
   try {
     const aiConfig = resolveAiProvider(req);
     if (!aiConfig) {
@@ -7636,11 +7911,13 @@ registerPublishingEngineRoutes(app);
 
 registerStudioRoutes(app, {
   runStructuredPlan: async (req, prompt, systemInstruction) => {
+    const ownerId = getRequestByokOwner(req);
     const rawCandidates = getAllCandidateTextConfigs(req);
     const routing = getRoutingPreferences(req);
     const candidates = selectRankedCandidates(rawCandidates, 'structured_json', {
       freeOnly: routing.freeOnlyMode,
       requireJson: true,
+      ownerId,
     });
     if (candidates.length === 0) {
       throw new Error(
@@ -7650,6 +7927,7 @@ registerStudioRoutes(app, {
     const execOutcome = await executeWithRecovery({
       candidates,
       maxRetriesPerProvider: 1,
+      ownerId,
       onRateLimit: (provider, retryAfterMs, msg) => {
         recordSlotRateLimit(req, provider, retryAfterMs ? Math.max(retryAfterMs, 60_000) : 3 * 60 * 1000, msg);
       },
@@ -7688,10 +7966,8 @@ const VALID_CONTROL_INTENTS = new Set<ControlIntent>([
 ]);
 
 app.get('/api/jarvis/capabilities', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ ok: false, error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const mod = typeof req.query.module === 'string' ? (req.query.module as CapabilityModule) : undefined;
   const query = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : undefined;
   const onlyAvailable = req.query.onlyAvailable === 'true';
@@ -7707,47 +7983,756 @@ app.get('/api/jarvis/capabilities', async (req, res) => {
     onlyAvailable,
     ctx: { bridgeConnected },
   });
-  res.json({ ok: true, capabilities: caps, stats: capabilityRegistry.getStats() });
+  const hasVerifiedOwner = isAccountScopedOwner(ownerId);
+  const callerIsPlatOwner = Boolean(hasVerifiedOwner && isPlatformOwner(ownerId));
+  const visibleCaps = caps.filter((c) => {
+    if (c.module !== 'admin') return true;
+    if (!hasVerifiedOwner) return false;
+    if (isPlatformOwnerCapability(c.id) && !callerIsPlatOwner) return false;
+    return true;
+  });
+  const byModule: Record<string, number> = {};
+  for (const cap of visibleCaps) {
+    byModule[cap.module] = (byModule[cap.module] ?? 0) + 1;
+  }
+  res.json({
+    ok: true,
+    capabilities: visibleCaps,
+    stats: {
+      total: visibleCaps.length,
+      byModule,
+    },
+  });
 });
 
-app.get('/api/jarvis/capabilities/:id', (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ ok: false, error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
+app.get('/api/jarvis/capabilities/:id', async (req, res) => {
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
   const id = String(req.params.id || '');
   const def = capabilityRegistry.get(id);
   if (!def) {
     res.status(404).json({ ok: false, error: `Unknown capability "${id}".` });
     return;
   }
+  if (def.module === 'admin') {
+    if (!isAccountScopedOwner(ownerId)) {
+      res.status(401).json({ ok: false, errorCode: 'UNAUTHORIZED', error: 'Authentication required.' });
+      return;
+    }
+    if (isPlatformOwnerCapability(def.id) && !isPlatformOwner(ownerId)) {
+      res.status(403).json({ ok: false, errorCode: 'PLATFORM_OWNER_REQUIRED', error: 'Platform owner authorization required.' });
+      return;
+    }
+  }
   res.json({ ok: true, capability: capabilityRegistry.toSummary(def) });
 });
 
 app.post('/api/jarvis/capabilities/:id/execute', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ ok: false, error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ ok: false, error: 'Too many requests.' });
-    return;
-  }
-  const ownerId = await requireJarvisRouteOwner(req, res, () => checkHandsRateLimit(clientIp));
+  const ownerId = await requireJarvisRouteOwner(req, res);
   if (!ownerId) return;
   const id = String(req.params.id || '');
   const rawArgs = req.body?.args ?? {};
   const bridgeConnected =
     typeof req.body?.bridgeConnected === 'boolean' ? req.body.bridgeConnected : undefined;
-  // NEVER trust client-supplied approval flags (approvalVerified is strictly server-side).
+  // NEVER trust client-supplied approval or role flags (strictly server-side).
+  const grantedPermissions = isPlatformOwner(ownerId)
+    ? new Set<string>(['platform_owner'])
+    : undefined;
   const result = await capabilityRegistry.execute(id, rawArgs, {
     ownerId,
     source: req.body?.source === 'voice' ? 'voice' : req.body?.source === 'chat' ? 'chat' : 'api',
     bridgeConnected,
     approvalVerified: false,
+    grantedPermissions,
   });
   res.status(result.ok ? 200 : result.errorCode === 'UNKNOWN_CAPABILITY' ? 404 : result.status === 'blocked' ? 403 : 400).json(result);
+});
+
+// ---------------------------------------------------------------------------
+// Stage 10.2 — Autonomous Administration & Owner-Controlled Operations
+// ---------------------------------------------------------------------------
+const VALID_ADMIN_APPROVAL_STATES = new Set<AdminApprovalState>([
+  'pending',
+  'approved',
+  'rejected',
+  'cancelled',
+  'executed',
+  'failed',
+]);
+
+app.get('/api/jarvis/admin/overview', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(sharedAdminOps.getOverview(ownerId, { req }, { isPlatformOwner: isPlatformOwner(ownerId) }));
+});
+
+app.get('/api/jarvis/admin/approvals', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const rawState = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+  const stateFilter = VALID_ADMIN_APPROVAL_STATES.has(rawState as AdminApprovalState)
+    ? (rawState as AdminApprovalState)
+    : undefined;
+  res.json({
+    ok: true,
+    approvals: sharedAdminOps.listApprovals(ownerId, stateFilter),
+  });
+});
+
+app.post('/api/jarvis/admin/approvals', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = sharedAdminOps.submitApprovalRequest({
+    ownerId,
+    isPlatformOwner: isPlatformOwner(ownerId),
+    source: req.body?.source,
+    deviceId: req.body?.deviceId,
+    capabilityId: String(req.body?.capabilityId || ''),
+    reason: req.body?.reason,
+    expectedImpact: req.body?.expectedImpact,
+    estimatedCost: req.body?.estimatedCost,
+    args: req.body?.args,
+  });
+  res.status(result.status).json(
+    result.ok
+      ? { ok: true, approval: result.data }
+      : { ok: false, errorCode: result.errorCode, error: result.error }
+  );
+});
+
+app.post('/api/jarvis/admin/approvals/:id/approve', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = await sharedAdminOps.approveRequest({
+    ownerId,
+    isPlatformOwner: isPlatformOwner(ownerId),
+    approvalId: String(req.params.id || ''),
+    decisionReason: req.body?.decisionReason,
+    source: req.body?.source,
+    deviceId: req.body?.deviceId,
+    vaultCtx: { req },
+  });
+  res.status(result.status).json(
+    result.ok
+      ? { ok: true, approval: result.data }
+      : { ok: false, errorCode: result.errorCode, error: result.error, ...(result.data ? { approval: result.data } : {}) }
+  );
+});
+
+app.post('/api/jarvis/admin/approvals/:id/reject', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = sharedAdminOps.rejectRequest({
+    ownerId,
+    approvalId: String(req.params.id || ''),
+    decisionReason: req.body?.decisionReason,
+    source: req.body?.source,
+    deviceId: req.body?.deviceId,
+  });
+  res.status(result.status).json(
+    result.ok
+      ? { ok: true, approval: result.data }
+      : { ok: false, errorCode: result.errorCode, error: result.error }
+  );
+});
+
+app.post('/api/jarvis/admin/approvals/:id/cancel', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = await sharedAdminOps.cancelRequest({
+    ownerId,
+    approvalId: String(req.params.id || ''),
+    reason: req.body?.reason,
+    source: req.body?.source,
+    deviceId: req.body?.deviceId,
+  });
+  res.status(result.status).json(
+    result.ok
+      ? { ok: true, approval: result.data }
+      : { ok: false, errorCode: result.errorCode, error: result.error }
+  );
+});
+
+app.get('/api/jarvis/admin/audit', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const limit = Number(req.query.limit);
+  res.json({
+    ok: true,
+    audit: sharedAdminOps.listAuditLogs(ownerId, Number.isFinite(limit) ? limit : 50),
+  });
+});
+
+app.post('/api/jarvis/admin/audit/:auditId/rollback', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = sharedAdminOps.rollbackAuditEntry({
+    ownerId,
+    auditId: String(req.params.auditId || ''),
+    source: req.body?.source,
+    deviceId: req.body?.deviceId,
+  });
+  res.status(result.status).json(
+    result.ok
+      ? { ok: true, ...result.data }
+      : { ok: false, errorCode: result.errorCode, error: result.error }
+  );
+});
+
+app.get('/api/jarvis/admin/extensions', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    extensions: sharedAdminOps.listExtensionProposals(ownerId),
+    registeredExtensions: listExtensionsForOwner(ownerId),
+    selfExtensionEngineImplemented: true,
+  });
+});
+
+app.post('/api/jarvis/admin/extensions/propose', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = sharedAdminOps.proposeExtension({
+    ownerId,
+    isPlatformOwner: true,
+    capabilityGap: req.body?.capabilityGap,
+    rationale: req.body?.rationale,
+    proposedImplementationSummary: req.body?.proposedImplementationSummary,
+    isolatedWorkspaceRef: req.body?.isolatedWorkspaceRef,
+    testPlan: req.body?.testPlan,
+    source: req.body?.source,
+    deviceId: req.body?.deviceId,
+  });
+  res.status(result.status).json(
+    result.ok
+      ? { ok: true, ...result.data }
+      : { ok: false, errorCode: result.errorCode, error: result.error }
+  );
+});
+
+// ============================================================================
+// Stage 10.4 — Unified High-Performance Hands Core API
+// ============================================================================
+app.get('/api/jarvis/hands/unified/telemetry', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, telemetry: getUnifiedHandsTelemetry(ownerId) });
+});
+
+app.post('/api/jarvis/hands/unified/route', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const goal = String(req.body?.goal || '').trim();
+  const platform: HandsPlatform = req.body?.platform === 'android' ? 'android' : 'windows';
+  if (!goal) {
+    res.status(400).json({ ok: false, error: 'Goal is required.' });
+    return;
+  }
+  try {
+    const decision = routeUnifiedHandsIntent(goal, ownerId, platform, {
+      variables: req.body?.variables && typeof req.body.variables === 'object' ? req.body.variables : undefined,
+    });
+    res.json({ ok: true, decision });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Routing failed.' });
+  }
+});
+
+// ============================================================================
+// Stage 10.5 — Multi-Key BYOK Credentials, Request Classifier & Backend Admin API
+// ============================================================================
+app.post('/api/jarvis/ai/classify', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = classifyIntelligentRequest(String(req.body?.prompt || ''), {
+    hasImage: Boolean(req.body?.hasImage),
+    hasMatchedSkill: Boolean(req.body?.hasMatchedSkill),
+  });
+  res.json({ ok: true, classification: result });
+});
+
+app.get('/api/providers/credentials', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const rawProvider = typeof req.query.provider === 'string' ? req.query.provider : undefined;
+  const provider = rawProvider && KEY_SLOT_IDS.includes(rawProvider as KeySlotId) ? (rawProvider as KeySlotId) : undefined;
+  res.json({ ok: true, credentials: listMultiCredentials(ownerId, provider) });
+});
+
+app.post('/api/providers/credentials', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const cred = addMultiCredential({
+      ownerId,
+      provider: req.body?.provider as KeySlotId,
+      label: String(req.body?.label || ''),
+      apiKey: String(req.body?.apiKey || ''),
+      model: typeof req.body?.model === 'string' ? req.body.model : undefined,
+      setAsDefault: Boolean(req.body?.setAsDefault),
+    });
+    res.status(201).json({ ok: true, credential: cred });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to save credential.' });
+  }
+});
+
+app.post('/api/providers/credentials/:id/default', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ ok: true, credential: setDefaultMultiCredential(ownerId, String(req.params.id || '')) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to set default credential.' });
+  }
+});
+
+app.post('/api/providers/credentials/:id/rotate', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ ok: true, credential: rotateMultiCredential(ownerId, String(req.params.id || ''), String(req.body?.apiKey || '')) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to rotate credential.' });
+  }
+});
+
+app.post('/api/providers/credentials/:id/disable', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ ok: true, credential: setMultiCredentialDisabled(ownerId, String(req.params.id || ''), Boolean(req.body?.disabled)) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to update credential status.' });
+  }
+});
+
+app.post('/api/providers/credentials/:id/test', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const out = await testStoredMultiCredential(ownerId, String(req.params.id || ''));
+    res.json({ ok: out.ok, credential: out.credential, message: out.message });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to test credential.' });
+  }
+});
+
+app.delete('/api/providers/credentials/:id', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const deleted = deleteMultiCredential(ownerId, String(req.params.id || ''));
+  res.status(deleted ? 200 : 404).json({ ok: deleted });
+});
+
+app.get('/api/jarvis/backend-admin/inspect', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    inspection: inspectBackendModules(ownerId),
+    diagnostics: diagnoseBackend(ownerId),
+    backups: listBackendBackups(ownerId, true),
+  });
+});
+
+app.post('/api/jarvis/backend-admin/read-file', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ ok: true, file: readBackendFileForInspection(ownerId, String(req.body?.filePath || '')) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'File read denied.' });
+  }
+});
+
+app.post('/api/jarvis/backend-admin/plans', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const plan = createAdminPlan(
+      ownerId,
+      String(req.body?.goal || ''),
+      Array.isArray(req.body?.affectedFiles) ? req.body.affectedFiles.map(String) : []
+    );
+    res.status(201).json({ ok: true, plan });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Plan creation failed.' });
+  }
+});
+
+app.post('/api/jarvis/backend-admin/diff', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const diff = stageIsolatedWorkspaceChange({
+      ownerId,
+      planId: String(req.body?.planId || ''),
+      filePath: String(req.body?.filePath || ''),
+      proposedContent: String(req.body?.proposedContent || ''),
+    });
+    res.json({ ok: true, diff });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Staging failed.' });
+  }
+});
+
+app.post('/api/jarvis/backend-admin/verify', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await verifyBackendWorkspace(String(req.body?.planId || ''), ownerId, {
+      runTypecheck: req.body?.runTypecheck !== false,
+    });
+    res.json({ ok: result.ok, verification: result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Verification failed.' });
+  }
+});
+
+app.post('/api/jarvis/backend-admin/apply', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = applyBackendChangeWithApproval(
+    String(req.body?.planId || ''),
+    String(req.body?.filePath || ''),
+    String(req.body?.newContent || ''),
+    Boolean(req.body?.ownerApproved),
+    Boolean(req.body?.isSensitiveOperation),
+    {
+      ownerId,
+      isPlatformOwner: true,
+      level5Confirmed: Boolean(req.body?.level5Confirmed),
+    }
+  );
+  res.status(result.ok ? 200 : 403).json(result);
+});
+
+app.post('/api/jarvis/backend-admin/rollback', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requirePlatformOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = rollbackBackendChange({
+    backupId: String(req.body?.backupId || ''),
+    ownerId,
+    isPlatformOwner: true,
+    ownerApproved: Boolean(req.body?.ownerApproved),
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ============================================================================
+// Stage 10.6 — Jarvis Self-Extension Engine API
+// ============================================================================
+app.get('/api/jarvis/extensions', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const platform = typeof req.query.platform === 'string' ? (req.query.platform as ExtensionPlatform) : undefined;
+  const category = typeof req.query.category === 'string' ? (req.query.category as ExtensionCategory) : undefined;
+  res.json({ ok: true, extensions: listExtensionsForOwner(ownerId, { platform, category }) });
+});
+
+app.post('/api/jarvis/extensions', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const ext = proposeExtension({
+      id: String(req.body?.id || ''),
+      name: String(req.body?.name || ''),
+      description: String(req.body?.description || ''),
+      category: (req.body?.category || 'data_processor') as ExtensionCategory,
+      version: String(req.body?.version || '1.0.0'),
+      apiVersion: typeof req.body?.apiVersion === 'string' ? req.body.apiVersion : undefined,
+      ownerId,
+      requiredPermissions: Array.isArray(req.body?.requiredPermissions) ? req.body.requiredPermissions.map(String) : [],
+      dependencies: Array.isArray(req.body?.dependencies) ? req.body.dependencies.map(String) : [],
+      supportedPlatforms: Array.isArray(req.body?.supportedPlatforms) ? req.body.supportedPlatforms : ['web'],
+      code: typeof req.body?.code === 'string' ? req.body.code : undefined,
+    });
+    res.status(201).json({ ok: true, extension: ext });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to create extension.' });
+  }
+});
+
+app.post('/api/jarvis/extensions/:id/transition', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const ext = transitionExtensionLifecycle(
+      String(req.params.id || ''),
+      String(req.body?.targetState || '') as ExtensionLifecycleState,
+      ownerId,
+      Boolean(req.body?.approvedByOwner)
+    );
+    res.json({ ok: true, extension: ext });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Transition denied.' });
+  }
+});
+
+app.post('/api/jarvis/extensions/:id/version', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const ext = updateExtensionVersion({
+      id: String(req.params.id || ''),
+      ownerId,
+      newVersion: String(req.body?.newVersion || ''),
+      newCode: String(req.body?.newCode || ''),
+      requiredPermissions: Array.isArray(req.body?.requiredPermissions) ? req.body.requiredPermissions.map(String) : undefined,
+      supportedPlatforms: Array.isArray(req.body?.supportedPlatforms) ? req.body.supportedPlatforms : undefined,
+    });
+    res.json({ ok: true, extension: ext });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Version update failed.' });
+  }
+});
+
+app.post('/api/jarvis/extensions/:id/rollback', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ ok: true, extension: rollbackExtensionVersion(String(req.params.id || ''), ownerId) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Rollback failed.' });
+  }
+});
+
+app.post('/api/jarvis/extensions/:id/execute', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = executeExtensionInSandbox({
+    id: String(req.params.id || ''),
+    ownerId,
+    input: req.body?.input,
+    timeoutMs: Number(req.body?.timeoutMs) || 200,
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.delete('/api/jarvis/extensions/:id', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ ok: true, ...removeExtension(String(req.params.id || ''), ownerId) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Removal failed.' });
+  }
+});
+
+// ============================================================================
+// Stage 10.7 — Unified Communication Hub API
+// ============================================================================
+app.get('/api/jarvis/comm/inbox', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const rawProv = typeof req.query.provider === 'string' ? req.query.provider : undefined;
+  const provider =
+    rawProv === 'gmail' || rawProv === 'telegram' || rawProv === 'whatsapp'
+      ? (rawProv as CommunicationProviderId)
+      : undefined;
+  const data = listUnifiedInbox(ownerId, {
+    provider,
+    onlyImportant: req.query.important === 'true',
+    onlyUnread: req.query.unread === 'true',
+  });
+  res.json({ ok: true, ...data });
+});
+
+app.post('/api/jarvis/comm/accounts', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const provider = String(req.body?.provider || '') as CommunicationProviderId;
+  if (provider !== 'gmail' && provider !== 'telegram' && provider !== 'whatsapp') {
+    res.status(400).json({ ok: false, error: 'Unsupported provider.' });
+    return;
+  }
+  const account = connectCommAccount({
+    ownerId,
+    provider,
+    displayName: String(req.body?.displayName || provider),
+    handleOrEmail: String(req.body?.handleOrEmail || ''),
+    scopes: Array.isArray(req.body?.scopes) ? req.body.scopes.map(String) : undefined,
+    whatsappPhoneNumberId: typeof req.body?.whatsappPhoneNumberId === 'string' ? req.body.whatsappPhoneNumberId : undefined,
+  });
+  res.status(201).json({ ok: true, account });
+});
+
+app.delete('/api/jarvis/comm/accounts/:accountId', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const ok = disconnectCommAccount(ownerId, String(req.params.accountId || ''), req.query.purgeMessages === 'true');
+  res.status(ok ? 200 : 404).json({ ok });
+});
+
+app.post('/api/jarvis/comm/rules', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const rules = updateCommPriorityRules(ownerId, req.body || {});
+  res.json({ ok: true, rules });
+});
+
+app.post('/api/jarvis/comm/approvals', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const approval = queueOutgoingApproval(ownerId, {
+      provider: req.body?.provider as CommunicationProviderId,
+      accountId: String(req.body?.accountId || ''),
+      recipient: String(req.body?.recipient || ''),
+      subject: typeof req.body?.subject === 'string' ? req.body.subject : undefined,
+      body: String(req.body?.body || ''),
+      templateName: typeof req.body?.templateName === 'string' ? req.body.templateName : undefined,
+      lastInboundTimestampMs: typeof req.body?.lastInboundTimestampMs === 'number' ? req.body.lastInboundTimestampMs : undefined,
+    });
+    res.status(201).json({ ok: true, approval });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to queue draft.' });
+  }
+});
+
+app.patch('/api/jarvis/comm/approvals/:id', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const approval = editOutgoingApprovalDraft(ownerId, String(req.params.id || ''), req.body || {});
+    res.json({ ok: true, approval });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to edit draft.' });
+  }
+});
+
+app.post('/api/jarvis/comm/approvals/:id/send', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const gmailAccessToken = typeof req.header('X-Google-Access-Token') === 'string'
+    ? req.header('X-Google-Access-Token')
+    : undefined;
+  const result = await executeApprovedMessage(String(req.params.id || ''), ownerId, {
+    explicitUserConfirmed: Boolean(req.body?.confirmed),
+    gmailAccessToken,
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/jarvis/comm/approvals/:id/reject', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const approval = rejectOutgoingApproval(ownerId, String(req.params.id || ''), req.body?.reason);
+    res.json({ ok: true, approval });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to reject draft.' });
+  }
+});
+
+app.post('/api/jarvis/comm/command', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, parsed: parseCommunicationCommand(ownerId, String(req.body?.command || '')) });
+});
+
+app.post('/api/jarvis/comm/retention/prune', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, ...applyRetentionPolicy(ownerId) });
+});
+
+app.delete('/api/jarvis/comm/purge', async (req, res) => {
+  await serverInitReady;
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, purged: purgeCommDataForOwner(ownerId) });
 });
 
 app.get('/api/jarvis/tasks', async (req, res) => {
@@ -7933,11 +8918,19 @@ async function requireControlPlaneOwner(
     res.status(429).json({ ok: false, errorCode: 'RATE_LIMITED', error: 'Too many control-plane requests.' });
     return null;
   }
-  // Never mint an anonymous cookie on control-plane routes; require valid Bearer ID token or existing session.
+  // Never mint an anonymous cookie on control-plane routes; require valid Bearer ID token or account-scoped session.
   const owner = await resolveStudioOwner(req, res, false);
-  if (owner.authRejected || !owner.ownerId) {
+  if (owner.authRejected) {
     res.status(401).json({ ok: false, errorCode: 'UNAUTHORIZED', error: 'Authenticated identity required.' });
     return null;
+  }
+  if (!isAccountScopedOwner(owner.ownerId) && !isExplicitLocalDevMode()) {
+    res.status(401).json({ ok: false, errorCode: 'UNAUTHORIZED', error: 'Verified account authentication required.' });
+    return null;
+  }
+  const resolvedOwnerId = isAccountScopedOwner(owner.ownerId) ? owner.ownerId : 'local-dev-user';
+  if (isAccountScopedOwner(resolvedOwnerId)) {
+    setRequestByokOwner(req, resolvedOwnerId);
   }
   if (!sharedControlPlane.isInitialized()) {
     await engineEnsureRegistryReady();
@@ -7948,7 +8941,16 @@ async function requireControlPlaneOwner(
     }
     sharedControlPlane.init(handsDb, taskSupervisor);
   }
-  return owner.ownerId;
+  return resolvedOwnerId;
+}
+
+function notifyPushSubscribers(
+  ownerId: string,
+  notification: CanonicalJarvisNotification | null,
+  excludeDeviceId?: string
+): void {
+  if (!notification) return;
+  void dispatchPushNotification({ ownerId, notification, excludeDeviceId }).catch(() => {});
 }
 
 function readDeviceCredential(req: express.Request): string | undefined {
@@ -8014,22 +9016,79 @@ app.get('/api/jarvis/control-plane/devices', async (req, res) => {
 app.post('/api/jarvis/control-plane/devices/:deviceId/presence', async (req, res) => {
   const ownerId = await requireControlPlaneOwner(req, res);
   if (!ownerId) return;
-  const result = sharedControlPlane.updateDevicePresence(ownerId, String(req.params.deviceId || ''), {
+  const deviceId = String(req.params.deviceId || '');
+  const result = sharedControlPlane.updateDevicePresence(ownerId, deviceId, {
     online: typeof req.body?.online === 'boolean' ? req.body.online : undefined,
     appVersion: typeof req.body?.appVersion === 'string' ? req.body.appVersion : undefined,
     capabilities: Array.isArray(req.body?.capabilities) ? req.body.capabilities : undefined,
     deviceCredential: readDeviceCredential(req),
   });
+  if (result.ok && result.data && result.data.deviceType === 'windows' && !result.data.online) {
+    notifyPushSubscribers(ownerId, buildNotificationForDevice(result.data), deviceId);
+  }
   res.status(result.status).json(result.ok ? { ok: true, device: result.data } : { ok: false, errorCode: result.errorCode, error: result.error });
 });
 
 app.post('/api/jarvis/control-plane/devices/:deviceId/revoke', async (req, res) => {
   const ownerId = await requireControlPlaneOwner(req, res);
   if (!ownerId) return;
-  const result = sharedControlPlane.revokeDevice(ownerId, String(req.params.deviceId || ''), {
+  const deviceId = String(req.params.deviceId || '');
+  const result = sharedControlPlane.revokeDevice(ownerId, deviceId, {
     reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
   });
+  if (result.ok && result.data) {
+    invalidateDevicePushRegistrations(ownerId, deviceId);
+    notifyPushSubscribers(ownerId, buildNotificationForDevice(result.data.device), result.data.device.deviceId);
+  }
   res.status(result.status).json(result.ok ? { ok: true, ...result.data } : { ok: false, errorCode: result.errorCode, error: result.error });
+});
+
+app.post('/api/jarvis/control-plane/devices/:deviceId/push-token', async (req, res) => {
+  const ownerId = await requireControlPlaneOwner(req, res);
+  if (!ownerId) return;
+  const deviceId = String(req.params.deviceId || '').trim();
+  const cleanToken = sanitizeFcmTokenInput(req.body?.token);
+  if (!cleanToken) {
+    res.status(400).json({ ok: false, errorCode: 'BAD_REQUEST', error: 'Valid FCM registration token is required.' });
+    return;
+  }
+  const access = sharedControlPlane.verifyActiveDeviceAccess(ownerId, deviceId, readDeviceCredential(req));
+  if (!access.ok || !access.data) {
+    res.status(access.status).json({ ok: false, errorCode: access.errorCode, error: access.error });
+    return;
+  }
+  const reg = registerPushToken({
+    ownerId,
+    deviceId,
+    token: cleanToken,
+    platform: access.data.deviceType,
+    appVersion: access.data.appVersion,
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    pushRegistered: true,
+    rotated: reg.rotated,
+    updatedAtMs: reg.updatedAtMs,
+    dispatchConfigured: isFcmOutboundDispatchConfigured(),
+  });
+});
+
+app.delete('/api/jarvis/control-plane/devices/:deviceId/push-token', async (req, res) => {
+  const ownerId = await requireControlPlaneOwner(req, res);
+  if (!ownerId) return;
+  const deviceId = String(req.params.deviceId || '').trim();
+  const existing = sharedControlPlane.getDevice(ownerId, deviceId);
+  if (existing && existing.status === 'active') {
+    const access = sharedControlPlane.verifyActiveDeviceAccess(ownerId, deviceId, readDeviceCredential(req));
+    if (!access.ok) {
+      res.status(access.status).json({ ok: false, errorCode: access.errorCode, error: access.error });
+      return;
+    }
+  }
+  const unregistered = unregisterPushToken(ownerId, deviceId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, unregistered });
 });
 
 app.post('/api/jarvis/control-plane/tasks', async (req, res) => {
@@ -8045,6 +9104,9 @@ app.post('/api/jarvis/control-plane/tasks', async (req, res) => {
     requiresLocalApproval: req.body?.requiresLocalApproval === true,
     approvalPrompt: typeof req.body?.approvalPrompt === 'string' ? req.body.approvalPrompt : undefined,
   });
+  if (result.ok && result.data && !result.idempotentReplay) {
+    notifyPushSubscribers(ownerId, buildNotificationForCloudTask(result.data));
+  }
   res.status(result.status).json(
     result.ok
       ? { ok: true, task: result.data, idempotentReplay: Boolean(result.idempotentReplay) }
@@ -8143,6 +9205,9 @@ app.post('/api/jarvis/control-plane/tasks/:taskId/progress', async (req, res) =>
     errorMessage: typeof req.body?.errorMessage === 'string' ? req.body.errorMessage : undefined,
     supervisorTaskId: typeof req.body?.supervisorTaskId === 'string' ? req.body.supervisorTaskId : undefined,
   });
+  if (result.ok && result.data) {
+    notifyPushSubscribers(ownerId, buildNotificationForCloudTask(result.data));
+  }
   res.status(result.status).json(result.ok ? { ok: true, task: result.data } : { ok: false, errorCode: result.errorCode, error: result.error });
 });
 
@@ -8188,64 +9253,13 @@ app.get('/api/jarvis/android/overview', async (req, res) => {
   }> = [];
 
   for (const t of cloudTasks.slice(0, 20)) {
-    if (t.state === 'WAITING_FOR_APPROVAL' || (t.requiresLocalApproval && t.approvalState === 'pending_local_approval' && t.state !== 'CANCELLED' && t.state !== 'EXPIRED')) {
-      notifications.push({
-        id: `approval_${t.taskId}`,
-        category: 'approval_required',
-        severity: 'warning',
-        title: `Approval Needed: ${t.taskType}`,
-        body: `${t.approvalPrompt || 'Confirm action locally on Windows target device.'} (${t.targetDeviceId})`.slice(0, 200),
-        timestampMs: t.updatedAtMs,
-        taskId: t.taskId,
-        deviceId: t.targetDeviceId,
-      });
-    } else if (t.state === 'FAILED' || t.state === 'EXPIRED') {
-      notifications.push({
-        id: `fail_${t.taskId}`,
-        category: 'task_failed',
-        severity: 'error',
-        title: `Task ${t.state === 'EXPIRED' ? 'Expired' : 'Failed'}: ${t.taskType}`,
-        body: String(t.errorMessage || t.stage || 'Execution did not complete.').slice(0, 200),
-        timestampMs: t.completedAtMs ?? t.updatedAtMs,
-        taskId: t.taskId,
-        deviceId: t.targetDeviceId,
-      });
-    } else if (t.state === 'COMPLETED') {
-      notifications.push({
-        id: `done_${t.taskId}`,
-        category: 'task_completed',
-        severity: 'info',
-        title: `Completed: ${t.taskType}`,
-        body: String(t.resultSummary || t.stage || 'Completed successfully.').slice(0, 200),
-        timestampMs: t.completedAtMs ?? t.updatedAtMs,
-        taskId: t.taskId,
-        deviceId: t.targetDeviceId,
-      });
-    }
+    const item = buildNotificationForCloudTask(t);
+    if (item) notifications.push(item);
   }
 
   for (const d of devices) {
-    if (d.status === 'revoked') {
-      notifications.push({
-        id: `revoked_${d.deviceId}`,
-        category: 'device_revoked',
-        severity: 'error',
-        title: `Device Revoked: ${d.displayName}`,
-        body: String(d.revokedReason || 'Credential invalidated and leases cleared.').slice(0, 180),
-        timestampMs: d.revokedAtMs ?? d.updatedAtMs,
-        deviceId: d.deviceId,
-      });
-    } else if (d.deviceType === 'windows' && !d.online) {
-      notifications.push({
-        id: `offline_${d.deviceId}`,
-        category: 'device_offline',
-        severity: 'warning',
-        title: `Windows Offline: ${d.displayName}`,
-        body: 'Remote execution waits until Windows agent reconnects.',
-        timestampMs: d.lastSeenAtMs,
-        deviceId: d.deviceId,
-      });
-    }
+    const item = buildNotificationForDevice(d);
+    if (item) notifications.push(item);
   }
 
   if (recoverySummary.interruptedCount > 0) {
@@ -8265,8 +9279,12 @@ app.get('/api/jarvis/android/overview', async (req, res) => {
     ok: true,
     ownerId,
     controlPlaneStatus: sharedControlPlane.getDeploymentStatus(),
-    intelligence: getIntelligenceStatusSnapshot(),
+    intelligence: getIntelligenceStatusSnapshot(ownerId, { isPlatformOwner: isPlatformOwner(ownerId) }),
     providers: getPublicProvidersStatus(req),
+    pushStatus: {
+      dispatchConfigured: isFcmOutboundDispatchConfigured(),
+      registeredDeviceIds: listPushRegisteredDeviceIds(ownerId),
+    },
     devices,
     cloudTasks,
     supervisorTasks: activeSupervisorTasks,
@@ -8278,20 +9296,9 @@ app.get('/api/jarvis/android/overview', async (req, res) => {
 });
 
 app.post('/api/jarvis/control', async (req, res) => {
-  if (!isSameOriginRequest(req)) {
-    res.status(403).json({ ok: false, error: 'Cross-origin requests are not allowed.' });
-    return;
-  }
-  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
-  if (!checkHandsRateLimit(clientIp)) {
-    res.status(429).json({ ok: false, error: 'Too many requests.' });
-    return;
-  }
-  const owner = await resolveStudioOwner(req, res, true);
-  if (owner.authRejected || !owner.ownerId) {
-    res.status(401).json({ ok: false, error: 'Unauthorized.' });
-    return;
-  }
+  const ownerId = await requireJarvisRouteOwner(req, res);
+  if (!ownerId) return;
+  const owner = { ownerId };
   const source = req.body?.source === 'voice' ? 'voice' : req.body?.source === 'chat' ? 'chat' : 'ui';
   const bridgeConnected =
     typeof req.body?.bridgeConnected === 'boolean' ? req.body.bridgeConnected : undefined;
@@ -9057,9 +10064,27 @@ function attachLiveWebSocket(server: http.Server | https.Server) {
       socket.destroy();
       return;
     }
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      wss.emit('connection', ws, request);
-    });
+    void resolveStudioOwner(request as unknown as express.Request, undefined, false)
+      .then((owner) => {
+        if (
+          owner.authRejected ||
+          !owner.ownerId ||
+          (!isAccountScopedOwner(owner.ownerId) && !isExplicitLocalDevMode())
+        ) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        if (isAccountScopedOwner(owner.ownerId)) {
+          setRequestByokOwner(request, owner.ownerId);
+        }
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request);
+        });
+      })
+      .catch(() => {
+        socket.destroy();
+      });
   });
 
   wss.on('connection', (clientWs: WebSocket, upgradeReq: http.IncomingMessage) => {

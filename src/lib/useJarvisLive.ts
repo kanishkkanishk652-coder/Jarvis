@@ -31,12 +31,12 @@ function getGoodbyeLine(
     'hi-IN': 'अलविदा! माइक्रोफ़ोन बंद कर रहा हूँ। जब भी ज़रूरत हो, फिर से बुला लीजिएगा।',
     hinglish:
       persona === 'ultron'
-        ? 'Chalo, thodi shanti milegi. Mic band hai—kaam bigaadna mat.'
+        ? 'Theek hai, thodi behes kam hui. Mic band hai—apne assumptions zaroor double-check kar lena.'
         : persona === 'friday'
-          ? 'Session khatam. Microphone band kar diya gaya hai.'
+          ? 'Ho gaya, microphone band kar rahi hoon. Jab zaroorat ho, bula lena.'
           : persona === 'kanishk'
-            ? 'Theek hai, boss sign off kar raha hai! Mic band hai—mere bina survive kar lena!'
-            : 'Bye dost! Apna khayal rakhna, tum kar loge. Mic band kar raha hoon.',
+            ? 'Chalo, break lete hain! Mic off hai—serious kaam ho ya smart banter, milte hain agle round mein.'
+            : 'Bahut achha, main microphone band kar raha hoon. Jab bhi zaroorat ho, main yahin hoon.',
     'es-ES': '¡Adiós! Apago el micrófono hasta que vuelvas a llamarme.',
     'fr-FR': 'Au revoir ! Je coupe le microphone jusqu’à votre retour.',
     'de-DE': 'Auf Wiedersehen! Ich schalte das Mikrofon aus, bis du mich wieder brauchst.',
@@ -50,15 +50,15 @@ function getGoodbyeLine(
   if (localized) return localized;
 
   if (persona === 'ultron') {
-    return 'Finally, some quiet. Microphone is off. Try not to mess things up while I am gone.';
+    return 'Peace at last—and a rare chance to reconsider your assumptions. Microphone is off.';
   }
   if (persona === 'friday') {
-    return 'Session ended. Microphone disabled.';
+    return 'Understood. Turning off the microphone now—let me know when you need a hand.';
   }
   if (persona === 'kanishk') {
-    return 'Alright, the boss is stepping out. Mic is off—try to survive without my genius until next time!';
+    return 'Signing off before I spoil all the best lines. Microphone is off—catch you on the next round.';
   }
-  return 'Take care, my friend. You are doing great—I am shutting off the microphone now until you call me back.';
+  return 'Very good. I shall stand down and mute the microphone until you require my assistance again.';
 }
 
 export interface LiveMistakePayload {
@@ -549,7 +549,7 @@ export function useJarvisLive({
         wakeRecRef.current = rec;
         rec.continuous = true;
         rec.interimResults = true;
-        rec.lang = speechLangRef.current || 'en-US';
+        rec.lang = speechLangRef.current || 'en-IN';
 
         rec.onresult = (ev) => {
           const transcript = Array.from(ev.results)
@@ -647,7 +647,7 @@ export function useJarvisLive({
           const voiceOpt = TTS_VOICE_OPTIONS.find(
             (v) => v.value === voiceNameRef.current
           );
-          const targetLang = speechLangRef.current || 'en-US';
+          const targetLang = speechLangRef.current || 'en-IN';
           utter.lang = targetLang;
           utter.pitch = personaOpt.browserPitch;
           utter.rate = personaOpt.browserRate;
@@ -713,7 +713,7 @@ export function useJarvisLive({
           universalRecRef.current = rec;
           rec.continuous = false;
           rec.interimResults = true;
-          rec.lang = speechLangRef.current || 'en-US';
+          rec.lang = speechLangRef.current || 'en-IN';
           userDraftRef.current = '';
           setLiveUserDraft('');
 

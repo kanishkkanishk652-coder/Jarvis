@@ -24,11 +24,18 @@ import {
   type VoiceProviderId,
   type VoiceProviderStatus,
 } from '../../types/studio';
+import { getStudioDraftStorageKey } from '../../lib/accountCleanup';
 import {
   startFirebaseMediaUpload,
   startLocalMediaSave,
   validateMediaFile,
 } from '../../lib/mediaStorage';
+import {
+  AuthenticatedAudio,
+  AuthenticatedDownloadButton,
+  AuthenticatedImage,
+  AuthenticatedVideo,
+} from './AuthenticatedMedia';
 import { formatFileSize, SOCIAL_PLATFORM_META } from './socialMeta';
 
 type StudioTabId = 'plan' | 'storyboard' | 'generate' | 'audio' | 'assemble';
@@ -47,7 +54,7 @@ async function getStudioAuthHeaders(
   return headers;
 }
 
-const STUDIO_DRAFT_KEY = 'jarvis_video_studio_draft_v1';
+// Draft keys are UID-namespaced via getStudioDraftStorageKey(userId).
 
 const ALL_SOCIAL_PLATFORMS: SocialPlatform[] = [
   'instagram',
@@ -115,7 +122,7 @@ function formatSec(sec?: number | null): string {
   return `${sec.toFixed(1)}s`;
 }
 
-function loadSavedDraft(): Partial<{
+function loadSavedDraft(storageKey: string): Partial<{
   title: string;
   idea: string;
   mode: VideoProductionMode;
@@ -142,7 +149,7 @@ function loadSavedDraft(): Partial<{
 }> | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(STUDIO_DRAFT_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return null;
     return JSON.parse(raw);
   } catch {
@@ -159,7 +166,8 @@ export function VideoProductionStudio({
   onOpenLibrary,
   onOpenQueue,
 }: VideoProductionStudioProps) {
-  const saved = useMemo(() => loadSavedDraft(), []);
+  const studioDraftKey = getStudioDraftStorageKey(userId);
+  const saved = useMemo(() => loadSavedDraft(studioDraftKey), [studioDraftKey]);
 
   const [studioTab, setStudioTab] = useState<StudioTabId>('plan');
   const [studioJobId, setStudioJobId] = useState<string>('');
@@ -258,6 +266,7 @@ export function VideoProductionStudio({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [previewSceneId, setPreviewSceneId] = useState<string | null>(null);
 
   const pollTimersRef = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map());
 
@@ -265,7 +274,10 @@ export function VideoProductionStudio({
   const fetchProviders = useCallback(async () => {
     setProvidersLoading(true);
     try {
-      const res = await fetch('/api/studio/providers');
+      const res = await fetch('/api/studio/providers', {
+        headers: await getStudioAuthHeaders(),
+        credentials: 'include',
+      });
       const data = await res.json();
       if (data.ok) {
         setBinaries(data.binaries ?? null);
@@ -297,7 +309,7 @@ export function VideoProductionStudio({
         return rest;
       });
       window.localStorage.setItem(
-        STUDIO_DRAFT_KEY,
+        studioDraftKey,
         JSON.stringify({
           title,
           idea,
@@ -328,6 +340,7 @@ export function VideoProductionStudio({
       // ignore quota errors
     }
   }, [
+    studioDraftKey,
     title,
     idea,
     mode,
@@ -406,22 +419,27 @@ export function VideoProductionStudio({
           )
         : 5;
     let cancelled = false;
-    void fetch('/api/studio/estimate-cost', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        provider: selectedVideoProvider,
-        model: selectedVideoModel,
-        resolution: selectedVideoResolution,
-        durationSec: avgDur,
-        sceneCount: count,
-      }),
-    })
-      .then((r) => r.json())
-      .then((d) => {
+    void (async () => {
+      try {
+        const headers = await getStudioAuthHeaders({ 'Content-Type': 'application/json' });
+        const r = await fetch('/api/studio/estimate-cost', {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          body: JSON.stringify({
+            provider: selectedVideoProvider,
+            model: selectedVideoModel,
+            resolution: selectedVideoResolution,
+            durationSec: avgDur,
+            sceneCount: count,
+          }),
+        });
+        const d = await r.json();
         if (!cancelled && d.ok && d.estimate) setCostEstimate(d.estimate);
-      })
-      .catch(() => {});
+      } catch {
+        // ignore transient quote error
+      }
+    })();
     return () => {
       cancelled = true;
     };
@@ -502,9 +520,11 @@ export function VideoProductionStudio({
     setNoticeMsg(null);
     setPlanning(true);
     try {
+      const planHeaders = await getStudioAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/studio/plan', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: planHeaders,
+        credentials: 'include',
         body: JSON.stringify({
           idea: idea.trim(),
           mode,
@@ -967,9 +987,11 @@ export function VideoProductionStudio({
   const handleBuildSubtitles = async (fmt: 'srt' | 'vtt') => {
     setErrorMsg(null);
     try {
+      const subHeaders = await getStudioAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/studio/subtitles', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: subHeaders,
+        credentials: 'include',
         body: JSON.stringify({ scenes }),
       });
       const data = await res.json();
@@ -997,7 +1019,11 @@ export function VideoProductionStudio({
       role: MediaAssetRole,
       parentAssetId?: string
     ): Promise<MediaAsset> => {
-      const resp = await fetch(url);
+      const fetchHeaders = url.startsWith('/api/') ? await getStudioAuthHeaders() : undefined;
+      const resp = await fetch(
+        url,
+        fetchHeaders ? { headers: fetchHeaders, credentials: 'include' } : undefined
+      );
       if (!resp.ok) throw new Error(`Could not fetch ${fileName} for saving.`);
       const blob = await resp.blob();
       const file = new File([blob], fileName, { type: mimeType });
@@ -1954,13 +1980,13 @@ export function VideoProductionStudio({
                     {/* Visual Reference / Upload Slot */}
                     <div className="rounded-lg bg-surface-container-lowest border border-outline-variant/80 p-2.5 flex flex-col gap-2 justify-between">
                       {scene.outputUrl && (scene.sourceType === 'uploaded_clip' || scene.status === 'succeeded') ? (
-                        <video
+                        <AuthenticatedVideo
                           src={scene.outputUrl}
                           controls
                           className="w-full h-32 object-contain rounded bg-black"
                         />
                       ) : scene.previewImageDataUrl ? (
-                        <img
+                        <AuthenticatedImage
                           src={scene.previewImageDataUrl}
                           alt={scene.title}
                           className="w-full h-32 object-cover rounded bg-black"
@@ -2154,82 +2180,102 @@ export function VideoProductionStudio({
           <div className="flex flex-col gap-2.5">
             {scenes.map((scene, idx) => {
               const isAi = scene.sourceType === 'ai_video' || scene.sourceType === 'image_to_video';
+              const isPreviewOpen = previewSceneId === scene.id && Boolean(scene.outputUrl);
               return (
                 <div
                   key={scene.id}
-                  className="rounded-lg bg-surface-container border border-outline-variant p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="rounded-lg bg-surface-container border border-outline-variant p-3.5 flex flex-col gap-3"
                 >
-                  <div className="min-w-0 flex-1 flex flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[11px] text-primary">#{idx + 1}</span>
-                      <span className="font-label text-[13px] font-semibold text-on-surface truncate">
-                        {scene.title}
-                      </span>
-                      <span
-                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded uppercase ${
-                          scene.status === 'succeeded'
-                            ? 'bg-secondary/15 text-secondary'
-                            : scene.status === 'generating'
-                              ? 'bg-primary/15 text-primary'
-                              : scene.status === 'failed'
-                                ? 'bg-error/15 text-error'
-                                : 'bg-surface-container-lowest text-on-surface-variant'
-                        }`}
-                      >
-                        {scene.status}
-                      </span>
-                      <span className="font-mono text-[10px] text-outline">
-                        {scene.sourceType} · {scene.durationSec}s
-                      </span>
-                    </div>
-                    <p className="font-body text-[11px] text-on-surface-variant line-clamp-2">
-                      {scene.videoPrompt || scene.visualDescription || 'No prompt'}
-                    </p>
-                    {(scene.provider || scene.generationId || scene.costLabel) && (
-                      <p className="font-mono text-[10px] text-outline tabular-nums">
-                        {scene.provider ? `${scene.provider}` : ''}
-                        {scene.model ? ` / ${scene.model}` : ''}
-                        {scene.generationId ? ` · ID: ${scene.generationId.slice(0, 18)}` : ''}
-                        {scene.costLabel ? ` · ${scene.costLabel}` : ''}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1 flex flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] text-primary">#{idx + 1}</span>
+                        <span className="font-label text-[13px] font-semibold text-on-surface truncate">
+                          {scene.title}
+                        </span>
+                        <span
+                          className={`font-mono text-[10px] px-1.5 py-0.5 rounded uppercase ${
+                            scene.status === 'succeeded'
+                              ? 'bg-secondary/15 text-secondary'
+                              : scene.status === 'generating'
+                                ? 'bg-primary/15 text-primary'
+                                : scene.status === 'failed'
+                                  ? 'bg-error/15 text-error'
+                                  : 'bg-surface-container-lowest text-on-surface-variant'
+                          }`}
+                        >
+                          {scene.status}
+                        </span>
+                        <span className="font-mono text-[10px] text-outline">
+                          {scene.sourceType} · {scene.durationSec}s
+                        </span>
+                      </div>
+                      <p className="font-body text-[11px] text-on-surface-variant line-clamp-2">
+                        {scene.videoPrompt || scene.visualDescription || 'No prompt'}
                       </p>
-                    )}
-                    {scene.error && (
-                      <p className="font-body text-[11px] text-error">{scene.error}</p>
-                    )}
-                  </div>
+                      {(scene.provider || scene.generationId || scene.costLabel) && (
+                        <p className="font-mono text-[10px] text-outline tabular-nums">
+                          {scene.provider ? `${scene.provider}` : ''}
+                          {scene.model ? ` / ${scene.model}` : ''}
+                          {scene.generationId ? ` · ID: ${scene.generationId.slice(0, 18)}` : ''}
+                          {scene.costLabel ? ` · ${scene.costLabel}` : ''}
+                        </p>
+                      )}
+                      {scene.error && (
+                        <p className="font-body text-[11px] text-error">{scene.error}</p>
+                      )}
+                    </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {scene.outputUrl && (
-                      <a
-                        href={scene.outputUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-2.5 py-1.5 rounded bg-surface-container-high border border-outline-variant font-label text-[11px] font-semibold text-on-surface hover:border-primary"
-                      >
-                        Preview
-                      </a>
-                    )}
-                    {isAi && (
-                      <button
-                        type="button"
-                        disabled={
-                          scene.status === 'generating' ||
-                          !costAck ||
-                          !activeVideoProvider?.configured
-                        }
-                        onClick={() => void generateSingleScene(scene)}
-                        className="px-3 py-1.5 rounded bg-primary/15 border border-primary/50 font-label text-[11px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-40 cursor-pointer"
-                      >
-                        {scene.status === 'succeeded'
-                          ? 'Regenerate'
-                          : scene.status === 'failed'
-                            ? 'Retry Scene'
-                            : scene.status === 'generating'
-                              ? 'Generating…'
-                              : 'Generate Clip'}
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {scene.outputUrl && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewSceneId((prev) => (prev === scene.id ? null : scene.id))
+                            }
+                            className="px-2.5 py-1.5 rounded bg-surface-container-high border border-outline-variant font-label text-[11px] font-semibold text-on-surface hover:border-primary cursor-pointer"
+                          >
+                            {isPreviewOpen ? 'Hide Preview' : 'Preview'}
+                          </button>
+                          <AuthenticatedDownloadButton
+                            url={scene.outputUrl}
+                            fileName={`${scene.id || `scene-${idx + 1}`}.mp4`}
+                            className="px-2.5 py-1.5 rounded bg-surface-container-high border border-outline-variant font-label text-[11px] font-semibold text-on-surface hover:border-primary"
+                          >
+                            Download
+                          </AuthenticatedDownloadButton>
+                        </>
+                      )}
+                      {isAi && (
+                        <button
+                          type="button"
+                          disabled={
+                            scene.status === 'generating' ||
+                            !costAck ||
+                            !activeVideoProvider?.configured
+                          }
+                          onClick={() => void generateSingleScene(scene)}
+                          className="px-3 py-1.5 rounded bg-primary/15 border border-primary/50 font-label text-[11px] font-semibold text-primary hover:bg-primary/25 disabled:opacity-40 cursor-pointer"
+                        >
+                          {scene.status === 'succeeded'
+                            ? 'Regenerate'
+                            : scene.status === 'failed'
+                              ? 'Retry Scene'
+                              : scene.status === 'generating'
+                                ? 'Generating…'
+                                : 'Generate Clip'}
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {isPreviewOpen && scene.outputUrl && (
+                    <AuthenticatedVideo
+                      src={scene.outputUrl}
+                      controls
+                      className="w-full max-h-64 rounded bg-black object-contain"
+                    />
+                  )}
                 </div>
               );
             })}
@@ -2334,7 +2380,7 @@ export function VideoProductionStudio({
                 <span className="font-mono text-[11px] text-secondary">
                   {voiceover.fileName} · {formatSec(voiceover.durationSec)} ({voiceover.voiceName})
                 </span>
-                <audio src={voiceover.downloadUrl} controls className="w-full h-9" />
+                <AuthenticatedAudio src={voiceover.downloadUrl} controls className="w-full h-9" />
               </div>
             )}
           </div>
@@ -2378,7 +2424,7 @@ export function VideoProductionStudio({
                   <span className="font-mono text-[11px] text-secondary">
                     {musicTrack.fileName} · {formatSec(musicTrack.durationSec)}
                   </span>
-                  <audio src={musicTrack.downloadUrl} controls className="w-full h-9" />
+                  <AuthenticatedAudio src={musicTrack.downloadUrl} controls className="w-full h-9" />
                 </div>
               )}
               <label className="flex flex-col gap-1">
@@ -2621,7 +2667,7 @@ export function VideoProductionStudio({
                       {exp.verifiedByFfprobe ? 'FFprobe OK' : 'Unverified'}
                     </span>
                   </div>
-                  <video
+                  <AuthenticatedVideo
                     src={exp.downloadUrl}
                     controls
                     className="w-full h-44 object-contain rounded bg-black"
@@ -2630,21 +2676,21 @@ export function VideoProductionStudio({
                     {formatSec(exp.durationSec)} · {formatFileSize(exp.sizeBytes)} · Originals preserved
                   </p>
                   <div className="flex flex-wrap gap-1.5">
-                    <a
-                      href={exp.downloadUrl}
-                      download={exp.fileName}
+                    <AuthenticatedDownloadButton
+                      url={exp.downloadUrl}
+                      fileName={exp.fileName}
                       className="px-2.5 py-1.5 rounded bg-surface-container-high border border-outline-variant font-label text-[11px] font-semibold text-on-surface hover:border-primary"
                     >
                       Download MP4
-                    </a>
+                    </AuthenticatedDownloadButton>
                     {exp.subtitleFile && (
-                      <a
-                        href={exp.subtitleFile.downloadUrl}
-                        download={exp.subtitleFile.fileName}
+                      <AuthenticatedDownloadButton
+                        url={exp.subtitleFile.downloadUrl}
+                        fileName={exp.subtitleFile.fileName}
                         className="px-2.5 py-1.5 rounded bg-surface-container-high border border-outline-variant font-label text-[11px] font-semibold text-on-surface hover:border-primary"
                       >
                         SRT/VTT
-                      </a>
+                      </AuthenticatedDownloadButton>
                     )}
                     {!exp.savedToLibraryAssetId ? (
                       <button

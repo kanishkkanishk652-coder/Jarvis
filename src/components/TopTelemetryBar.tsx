@@ -1,16 +1,19 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import type { NotificationItem } from '../types/jarvis';
+import { Bell, Menu, Play } from 'lucide-react';
+import type { NavSection, NotificationItem } from '../types/jarvis';
+import { NAV_ITEM_BY_ID } from './navigation/navConfig';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopTelemetryBarProps {
-  latencyMs: number;
-  cpuPercent: number;
+  activeSection: NavSection;
   isBusy: boolean;
   aiConfigured: boolean;
   aiProvider: string | null;
   webSearchReady?: boolean;
+  onOpenMobileMenu: () => void;
   onOpenSetupModal: () => void;
   onOpenApiKeysModal?: () => void;
+  onOpenNotificationsPage: () => void;
   onRunMorningRoutine: () => void;
   notifications: NotificationItem[];
   onMarkAllRead: () => void;
@@ -27,29 +30,21 @@ const PROVIDER_SHORT: Record<string, string> = {
 };
 
 export const TopTelemetryBar = memo(function TopTelemetryBar({
-  latencyMs,
-  cpuPercent,
+  activeSection,
   isBusy,
   aiConfigured,
   aiProvider,
-  webSearchReady = true,
+  onOpenMobileMenu,
   onOpenSetupModal,
   onOpenApiKeysModal,
+  onOpenNotificationsPage,
   onRunMorningRoutine,
   notifications,
   onMarkAllRead,
   onSelectNotification,
 }: TopTelemetryBarProps) {
-  const [clockLabel, setClockLabel] = useState(() => formatClock(new Date()));
   const [notifOpen, setNotifOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setClockLabel(formatClock(new Date()));
-    }, 15000);
-    return () => clearInterval(interval);
-  }, []);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -63,88 +58,62 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   }, [notifOpen]);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
+  const activeItem = NAV_ITEM_BY_ID[activeSection];
   const providerLabel = aiProvider
     ? PROVIDER_SHORT[aiProvider] || aiProvider
-    : 'Setup';
+    : 'Configure AI';
 
   return (
-    <header className="border-b border-outline-variant bg-surface-container-lowest px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-      <div className="flex items-center gap-6">
-        <div>
-          <h1 className="font-headline text-[20px] leading-[26px] font-semibold text-on-surface">
-            Command Center
-          </h1>
-          <p className="font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium text-on-surface-variant tabular-nums">
-            {clockLabel}
-          </p>
-        </div>
-
-        <div className="hidden md:flex items-center gap-2 pl-6 border-l border-outline-variant">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container text-on-secondary-container font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium tabular-nums whitespace-nowrap shrink-0">
-            <span className="w-2 h-2 rounded-full bg-secondary" aria-hidden="true" />
-            <span>Neural Link {latencyMs} ms</span>
-          </span>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-container text-on-surface-variant border border-outline-variant font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium tabular-nums whitespace-nowrap shrink-0">
-            <span>CPU {cpuPercent}%</span>
-          </span>
-          <button
-            type="button"
-            onClick={onOpenApiKeysModal || onOpenSetupModal}
-            title="Manage API Keys, text chat provider, and web search fallbacks"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              aiConfigured
-                ? 'bg-surface-container text-primary border-primary/35 hover:border-primary'
-                : 'bg-error-container/50 text-error border-error/40 hover:bg-error-container'
-            }`}
-          >
-            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
-              vpn_key
-            </span>
-            <span>{aiConfigured ? `AI: ${providerLabel}` : 'Add API Key'}</span>
-          </button>
-          {!webSearchReady && (
-            <button
-              type="button"
-              onClick={onOpenApiKeysModal || onOpenSetupModal}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-tertiary/15 text-tertiary border border-tertiary/40 font-mono text-[11px] leading-[16px] tracking-[0.25px] font-medium hover:bg-tertiary/20 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
-                cloud_off
-              </span>
-              <span>Live Web Search: Offline / Needs API Key</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2">
+    <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-outline-variant jarvis-glass flex items-center justify-between gap-4">
+      {/* Left Zone: Mobile menu + section breadcrumb */}
+      <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
-          onClick={onOpenSetupModal}
-          aria-label="System Status & Setup"
-          className="md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-surface-container-high text-on-surface border border-outline-variant font-mono text-[11px] font-medium cursor-pointer"
+          onClick={onOpenMobileMenu}
+          aria-label="Open navigation menu"
+          className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors shrink-0 cursor-pointer"
         >
-          <span className="material-symbols-outlined text-[15px] text-primary" aria-hidden="true">
-            tune
-          </span>
-          <span>{aiConfigured ? providerLabel : 'Setup'}</span>
+          <Menu className="w-5 h-5" strokeWidth={1.75} aria-hidden="true" />
         </button>
-        <PWAInstallButton
-          variant="header"
-          compactOnMobile
-          onOpenLocalSetup={onOpenSetupModal}
-        />
+
+        <h1 className="font-headline text-[16px] sm:text-[17px] font-semibold text-on-surface tracking-tight whitespace-nowrap truncate">
+          {activeItem.label}
+        </h1>
+      </div>
+
+      {/* Right Zone: Quiet provider status + primary action + alerts */}
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenApiKeysModal || onOpenSetupModal}
+          title="Manage AI providers and keys"
+          className={`hidden sm:inline-flex items-center px-2.5 py-1.5 rounded-md font-label text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-primary ${
+            aiConfigured
+              ? 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high'
+              : 'text-error hover:bg-error-container/40'
+          }`}
+        >
+          {aiConfigured ? `Model: ${providerLabel}` : 'Add API Key'}
+        </button>
+
+        <div className="hidden md:block">
+          <PWAInstallButton
+            variant="header"
+            compactOnMobile
+            onOpenLocalSetup={onOpenSetupModal}
+          />
+        </div>
+
         <button
           id="quick-routine-btn"
           type="button"
           disabled={isBusy}
           onClick={onRunMorningRoutine}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full bg-secondary-container text-on-secondary-container border border-secondary/30 font-label text-[13px] leading-[18px] tracking-[0.25px] font-semibold transition-colors duration-100 ease-out hover:bg-secondary hover:text-on-secondary disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary"
+          className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-primary text-on-primary font-label text-[13px] font-semibold transition-opacity duration-150 hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         >
-          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-            bolt
-          </span>
-          <span>Run morning routine</span>
+          <Play className="w-3.5 h-3.5" strokeWidth={2.2} aria-hidden="true" />
+          <span className="hidden sm:inline">Morning routine</span>
+          <span className="sm:hidden">Run</span>
         </button>
 
         <div className="relative" ref={popoverRef}>
@@ -153,14 +122,12 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
             aria-label="Open notifications"
             aria-expanded={notifOpen}
             onClick={() => setNotifOpen((prev) => !prev)}
-            className="relative inline-flex items-center justify-center w-10 h-10 rounded-full bg-surface-container-high text-on-surface border border-outline-variant transition-colors duration-100 ease-out hover:bg-surface-bright hover:text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            className="relative inline-flex items-center justify-center w-9 h-9 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high border border-transparent hover:border-outline-variant transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-primary"
           >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-              notifications
-            </span>
+            <Bell className="w-[18px] h-[18px]" strokeWidth={1.75} aria-hidden="true" />
             {unreadCount > 0 && (
               <span
-                className="absolute top-2 right-2 w-2 h-2 rounded-full bg-primary"
+                className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-primary"
                 aria-hidden="true"
               />
             )}
@@ -170,56 +137,68 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
             <div
               role="dialog"
               aria-label="Notifications"
-              className="absolute right-0 mt-2 w-80 rounded-xl bg-surface-container-low border border-outline-variant shadow-2xl p-4 z-40 flex flex-col gap-3"
+              className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl bg-surface-container-low border border-outline-variant shadow-2xl p-3.5 z-40 flex flex-col gap-3"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-title text-[14px] font-semibold text-on-surface">
                   Notifications
                 </span>
-                {unreadCount > 0 ? (
+                <div className="flex items-center gap-3">
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onMarkAllRead}
+                      className="font-label text-[12px] text-primary hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      Mark read
+                    </button>
+                  )}
                   <button
-                    type="button"
-                    onClick={onMarkAllRead}
-                    className="font-mono text-[11px] text-primary hover:underline cursor-pointer"
-                  >
-                    Mark all read
-                  </button>
-                ) : (
-                  <span className="font-mono text-[11px] text-on-surface-variant">
-                    All caught up
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-2">
-                {notifications.map((item) => (
-                  <button
-                    key={item.id}
                     type="button"
                     onClick={() => {
-                      onSelectNotification(item);
                       setNotifOpen(false);
+                      onOpenNotificationsPage();
                     }}
-                    className={`text-left rounded-lg p-3 border transition-colors duration-100 cursor-pointer ${
-                      item.read
-                        ? 'bg-surface-container border-outline-variant opacity-75'
-                        : 'bg-surface-container-high border-primary/40 hover:bg-surface-bright'
-                    }`}
+                    className="font-label text-[12px] text-on-surface-variant hover:text-on-surface cursor-pointer whitespace-nowrap"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-label text-[13px] font-semibold text-on-surface">
-                        {item.title}
-                      </span>
-                      <span className="font-mono text-[11px] text-on-surface-variant tabular-nums shrink-0">
-                        {item.time}
-                      </span>
-                    </div>
-                    <p className="font-body text-[12px] text-on-surface-variant mt-1">
-                      {item.detail}
-                    </p>
+                    View all
                   </button>
-                ))}
+                </div>
               </div>
+
+              {notifications.length === 0 ? (
+                <p className="py-6 text-center font-body text-[13px] text-on-surface-variant">
+                  No recent notifications.
+                </p>
+              ) : (
+                <div className="flex flex-col divide-y divide-outline-variant max-h-72 overflow-y-auto">
+                  {notifications.slice(0, 6).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectNotification(item);
+                        setNotifOpen(false);
+                      }}
+                      className={`text-left py-2.5 px-1 transition-colors duration-150 cursor-pointer hover:bg-surface-container-high/50 rounded-md ${
+                        item.read ? 'opacity-65' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-label text-[13px] font-medium text-on-surface truncate">
+                          {item.title}
+                        </span>
+                        <span className="font-mono text-[11px] text-on-surface-variant tabular-nums shrink-0">
+                          {item.time}
+                        </span>
+                      </div>
+                      <p className="font-body text-[12px] text-on-surface-variant mt-0.5 line-clamp-2">
+                        {item.detail}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -227,17 +206,3 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
     </header>
   );
 });
-
-function formatClock(date: Date): string {
-  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-  const dayName = days[date.getDay()];
-  const monthName = months[date.getMonth()];
-  const dayNum = date.getDate();
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  return `${dayName}, ${monthName} ${dayNum} • ${hh}:${mm} Local`;
-}

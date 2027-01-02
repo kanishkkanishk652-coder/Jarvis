@@ -898,6 +898,37 @@ export class ControlPlaneEngine {
     return row ? this.rowToDevice(row, nowMs) : null;
   }
 
+  verifyActiveDeviceAccess(
+    ownerId: string,
+    deviceId: string,
+    providedCredential: string | undefined,
+    nowMs = Date.now()
+  ): ControlPlaneResult<RegisteredDeviceRecord> {
+    if (!ownerId) {
+      return { ok: false, status: 401, errorCode: 'UNAUTHORIZED', error: 'Authentication required.' };
+    }
+    if (!isValidControlId(deviceId)) {
+      return { ok: false, status: 400, errorCode: 'BAD_REQUEST', error: 'Invalid deviceId.' };
+    }
+    const db = this.requireDb();
+    const row = db.prepare('SELECT * FROM jarvis_devices WHERE device_id = ?').get(deviceId);
+    if (!row || String(row.owner_id) !== ownerId) {
+      return { ok: false, status: 404, errorCode: 'DEVICE_NOT_FOUND', error: 'Device not found.' };
+    }
+    const credCheck = this.verifyDeviceCredentialRow(
+      row,
+      ownerId,
+      deviceId,
+      providedCredential,
+      nowMs,
+      deviceId
+    );
+    if (!credCheck.ok) {
+      return credCheck as ControlPlaneResult<never>;
+    }
+    return { ok: true, status: 200, data: this.rowToDevice(row, nowMs) };
+  }
+
   updateDevicePresence(
     ownerId: string,
     deviceId: string,
@@ -1965,6 +1996,56 @@ export class ControlPlaneEngine {
         createdAtMs: Number(r.created_at_ms || 0),
       })),
     };
+  }
+
+  purgeOwnerData(
+    ownerId: string,
+    opts?: { retentionDays?: number }
+  ): { deletedDevices: number; deletedTasks: number; anonymizedAuditLogs: number; prunedExpiredAuditLogs: number } {
+    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!cleanOwner.startsWith('fb:') || cleanOwner.length <= 3) {
+      return { deletedDevices: 0, deletedTasks: 0, anonymizedAuditLogs: 0, prunedExpiredAuditLogs: 0 };
+    }
+    const db = this.requireDb();
+    const configuredDays = Number(process.env.JARVIS_AUDIT_RETENTION_DAYS);
+    const retentionDays =
+      typeof opts?.retentionDays === 'number' && Number.isFinite(opts.retentionDays) && opts.retentionDays >= 0
+        ? opts.retentionDays
+        : Number.isFinite(configuredDays) && configuredDays >= 0
+          ? configuredDays
+          : 90;
+    const anonymizedOwner = `deleted:${crypto.createHash('sha256').update(cleanOwner).digest('hex').slice(0, 16)}`;
+    const cutoffMs = Date.now() - Math.floor(retentionDays * 24 * 60 * 60 * 1000);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const tRes = db.prepare('DELETE FROM jarvis_cloud_tasks WHERE owner_id = ?').run(cleanOwner);
+      const dRes = db.prepare('DELETE FROM jarvis_devices WHERE owner_id = ?').run(cleanOwner);
+      const aRes = db
+        .prepare(
+          `UPDATE jarvis_control_audit_logs
+           SET owner_id = ?, actor_device_id = NULL, target_id = 'redacted', detail = 'redacted_on_account_deletion'
+           WHERE owner_id = ?`
+        )
+        .run(anonymizedOwner, cleanOwner);
+      const pRes = db
+        .prepare(`DELETE FROM jarvis_control_audit_logs WHERE owner_id LIKE 'deleted:%' AND created_at_ms < ?`)
+        .run(cutoffMs);
+      db.exec('COMMIT');
+      return {
+        deletedDevices: Number((dRes as { changes?: number })?.changes || 0),
+        deletedTasks: Number((tRes as { changes?: number })?.changes || 0),
+        anonymizedAuditLogs: Number((aRes as { changes?: number })?.changes || 0),
+        prunedExpiredAuditLogs: Number((pRes as { changes?: number })?.changes || 0),
+      };
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
   }
 }
 

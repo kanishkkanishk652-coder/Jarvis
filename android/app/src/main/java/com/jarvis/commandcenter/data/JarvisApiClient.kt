@@ -2,8 +2,10 @@ package com.jarvis.commandcenter.data
 
 import android.os.Build
 import com.jarvis.commandcenter.config.JarvisConfig
+import com.jarvis.commandcenter.notifications.FcmRegistrationCoordinator
 import com.jarvis.commandcenter.security.CredentialVaultPort
 import com.jarvis.commandcenter.security.DeviceLifecycleCoordinator
+import com.jarvis.commandcenter.security.PushTokenVaultPort
 import com.jarvis.commandcenter.security.RegistrationPrepResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +35,33 @@ data class ApiCallException(
 
 interface ChatStreamListener {
     fun onDelta(text: String)
-    fun onDone(provider: String?, model: String?, planKind: String?)
+    fun onDone(metadata: ChatStreamDoneMetadata)
     fun onError(error: ApiCallException)
 }
+
+data class AccountLifecyclePayload(
+    val ownerId: String = "",
+    val isPlatformOwner: Boolean = false,
+    val emailVerified: Boolean = false,
+    val providerIds: List<String> = emptyList(),
+    val auditRetentionDays: Int = 90,
+    val reauthMaxAgeSec: Int = 300
+)
+
+data class AccountCleanupStep(
+    val step: String,
+    val status: String,
+    val detail: String = ""
+)
+
+data class AccountDeleteReport(
+    val ok: Boolean,
+    val partial: Boolean = false,
+    val failedSteps: List<String> = emptyList(),
+    val steps: List<AccountCleanupStep> = emptyList(),
+    val error: String? = null,
+    val auditRetentionDays: Int = 90
+)
 
 class JarvisApiClient(
     private val authRepository: AuthTokenProvider,
@@ -298,6 +324,130 @@ class JarvisApiClient(
             }
         }
 
+    suspend fun registerFcmPushToken(
+        ownerUid: String,
+        deviceId: String,
+        fcmToken: String
+    ): Result<FcmRegistrationResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanToken = fcmToken.trim()
+            if (cleanToken.isEmpty()) {
+                throw ApiCallException(400, "BAD_REQUEST", "Missing FCM token.", false)
+            }
+            if (lifecycleCoordinator.isDeviceRevoked(ownerUid)) {
+                throw ApiCallException(403, "DEVICE_REVOKED", "Revoked device cannot register FCM token.", false)
+            }
+            val cred = vault.readCredentialForTransport(ownerUid, deviceId)
+                ?: throw ApiCallException(401, "DEVICE_CREDENTIAL_REQUIRED", "Device credential required before FCM sync.", false)
+            val body = JSONObject().apply { put("token", cleanToken) }
+            try {
+                val obj = executeAuthenticatedJson(deviceCred = cred) { headers ->
+                    Request.Builder()
+                        .url("${baseUrl()}/api/jarvis/control-plane/devices/$deviceId/push-token")
+                        .post(body.toString().toRequestBody(jsonMediaType))
+                        .apply { headers.forEach { (k, v) -> header(k, v) } }
+                        .build()
+                }
+                if (vault is PushTokenVaultPort) {
+                    FcmRegistrationCoordinator.recordSynced(ownerUid, deviceId, cleanToken, vault)
+                }
+                FcmRegistrationResult(
+                    pushRegistered = obj.optBoolean("pushRegistered", true),
+                    rotated = obj.optBoolean("rotated", false),
+                    updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+                    dispatchConfigured = obj.optBoolean("dispatchConfigured", false)
+                )
+            } catch (e: ApiCallException) {
+                if (e.errorCode == "DEVICE_REVOKED") {
+                    lifecycleCoordinator.handleDeviceRevoked(ownerUid, deviceId)
+                }
+                throw e
+            }
+        }
+    }
+
+    suspend fun unregisterFcmPushToken(ownerUid: String, deviceId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cred = vault.readCredentialForTransport(ownerUid, deviceId)
+                executeAuthenticatedJson(deviceCred = cred) { headers ->
+                    Request.Builder()
+                        .url("${baseUrl()}/api/jarvis/control-plane/devices/$deviceId/push-token")
+                        .delete()
+                        .apply { headers.forEach { (k, v) -> header(k, v) } }
+                        .build()
+                }
+                if (vault is PushTokenVaultPort) {
+                    vault.clearFcmSyncState()
+                }
+                Unit
+            }
+        }
+
+    suspend fun fetchProvidersStatus(): Result<ProvidersStatusPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val obj = executeAuthenticatedJson { headers ->
+                Request.Builder()
+                    .url("${baseUrl()}/api/providers/status")
+                    .get()
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .build()
+            }
+            JarvisJsonParser.parseProvidersStatus(obj)
+        }
+    }
+
+    suspend fun saveProviderCredential(
+        slot: String,
+        apiKey: String? = null,
+        model: String? = null,
+        baseUrl: String? = null
+    ): Result<ProvidersStatusPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JarvisJsonParser.buildProviderKeyBody(slot, apiKey, model, baseUrl)
+            val obj = executeAuthenticatedJson { headers ->
+                Request.Builder()
+                    .url("${baseUrl()}/api/providers/key")
+                    .post(body.toString().toRequestBody(jsonMediaType))
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .build()
+            }
+            JarvisJsonParser.parseProvidersStatus(obj.optJSONObject("status") ?: obj)
+        }
+    }
+
+    suspend fun revokeProviderCredential(
+        slot: String,
+        disableEnvFallback: Boolean = false
+    ): Result<ProvidersStatusPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val suffix = if (disableEnvFallback) "?disableEnvFallback=true" else ""
+            val obj = executeAuthenticatedJson { headers ->
+                Request.Builder()
+                    .url("${baseUrl()}/api/providers/key/${slot.trim()}$suffix")
+                    .delete()
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .build()
+            }
+            JarvisJsonParser.parseProvidersStatus(obj.optJSONObject("status") ?: obj)
+        }
+    }
+
+    suspend fun selectActiveTextProvider(activeTextProvider: String): Result<ProvidersStatusPayload> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JarvisJsonParser.buildProviderSelectBody(activeTextProvider)
+                val obj = executeAuthenticatedJson { headers ->
+                    Request.Builder()
+                        .url("${baseUrl()}/api/providers/select")
+                        .post(body.toString().toRequestBody(jsonMediaType))
+                        .apply { headers.forEach { (k, v) -> header(k, v) } }
+                        .build()
+                }
+                JarvisJsonParser.parseProvidersStatus(obj.optJSONObject("status") ?: obj)
+            }
+        }
+
     suspend fun submitCloudTaskToWindows(
         ownerUid: String,
         targetDeviceId: String,
@@ -368,10 +518,17 @@ class JarvisApiClient(
         message: String,
         history: List<ChatMessageItem>,
         settings: JarvisUserSettings,
-        source: String = "android"
+        source: String = "android",
+        conversationSummary: String = ""
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         runCatching {
-            val body = JarvisJsonParser.buildChatBody(message, history, settings, source)
+            val body = JarvisJsonParser.buildChatBody(
+                message = message,
+                history = history,
+                settings = settings,
+                source = source,
+                conversationSummary = conversationSummary
+            )
             executeAuthenticatedJson { headers ->
                 Request.Builder()
                     .url("${baseUrl()}/api/jarvis/chat")
@@ -387,6 +544,7 @@ class JarvisApiClient(
         history: List<ChatMessageItem>,
         settings: JarvisUserSettings,
         source: String = "android",
+        conversationSummary: String = "",
         handle: ChatStreamHandle = ChatStreamHandle(),
         listener: ChatStreamListener
     ): ChatStreamHandle {
@@ -405,7 +563,13 @@ class JarvisApiClient(
             return handle
         }
 
-        val bodyJson = JarvisJsonParser.buildChatBody(message, history, settings, source).toString()
+        val bodyJson = JarvisJsonParser.buildChatBody(
+            message = message,
+            history = history,
+            settings = settings,
+            source = source,
+            conversationSummary = conversationSummary
+        ).toString()
         val deltasSeen = AtomicBoolean(false)
         val authRetried = AtomicBoolean(false)
 
@@ -434,11 +598,8 @@ class JarvisApiClient(
                             "done" -> {
                                 handle.markCompleted()
                                 val obj = runCatching { JSONObject(data) }.getOrNull()
-                                listener.onDone(
-                                    provider = obj?.optString("provider")?.takeIf { it.isNotBlank() },
-                                    model = obj?.optString("model")?.takeIf { it.isNotBlank() },
-                                    planKind = obj?.optString("planKind")?.takeIf { it.isNotBlank() }
-                                )
+                                val metadata = JarvisJsonParser.parseChatStreamDoneMetadata(obj)
+                                listener.onDone(metadata)
                             }
                             "error" -> {
                                 handle.markCompleted()
@@ -511,13 +672,7 @@ class JarvisApiClient(
     suspend fun synthesizeSpeech(text: String, settings: JarvisUserSettings): Result<Pair<String, String>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val body = JSONObject().apply {
-                    put("text", text.take(1200))
-                    put("voice", settings.voiceName)
-                    put("persona", settings.persona)
-                    put("language", settings.language)
-                    put("humorStyle", settings.humorStyle)
-                }
+                val body = JarvisJsonParser.buildTtsBody(text, settings)
                 val obj = executeAuthenticatedJson { headers ->
                     Request.Builder()
                         .url("${baseUrl()}/api/jarvis/tts")
@@ -533,6 +688,110 @@ class JarvisApiClient(
                 b64 to mime
             }
         }
+
+    suspend fun logout(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = authRepository.getIdToken(false)
+            val req = Request.Builder()
+                .url("${baseUrl()}/api/auth/logout")
+                .post("{}".toRequestBody(jsonMediaType))
+                .apply {
+                    if (!token.isNullOrBlank()) {
+                        header("Authorization", "Bearer $token")
+                    }
+                }
+                .build()
+            client.newCall(req).execute().use { _ -> }
+            Unit
+        }
+    }
+
+    suspend fun fetchAccountLifecycle(): Result<AccountLifecyclePayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val obj = executeAuthenticatedJson { headers ->
+                Request.Builder()
+                    .url("${baseUrl()}/api/account/lifecycle")
+                    .get()
+                    .apply { headers.forEach { (k, v) -> header(k, v) } }
+                    .build()
+            }
+            val providersJson = obj.optJSONArray("providerIds")
+            val providers = buildList {
+                if (providersJson != null) {
+                    for (i in 0 until providersJson.length()) {
+                        val p = providersJson.optString(i, "").trim()
+                        if (p.isNotEmpty()) add(p)
+                    }
+                }
+            }
+            AccountLifecyclePayload(
+                ownerId = obj.optString("ownerId", ""),
+                isPlatformOwner = obj.optBoolean("isPlatformOwner", false),
+                emailVerified = obj.optBoolean("emailVerified", false),
+                providerIds = providers,
+                auditRetentionDays = obj.optInt("auditRetentionDays", 90),
+                reauthMaxAgeSec = obj.optInt("reauthMaxAgeSec", 300)
+            )
+        }
+    }
+
+    suspend fun deleteAccount(
+        freshIdToken: String,
+        confirmPhrase: String = "DELETE"
+    ): AccountDeleteReport = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("confirmPhrase", confirmPhrase.trim())
+        }
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/account/delete")
+            .post(body.toString().toRequestBody(jsonMediaType))
+            .header("Authorization", "Bearer $freshIdToken")
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                val stepsJson = json?.optJSONArray("steps")
+                val steps = buildList {
+                    if (stepsJson != null) {
+                        for (i in 0 until stepsJson.length()) {
+                            val item = stepsJson.optJSONObject(i) ?: continue
+                            add(
+                                AccountCleanupStep(
+                                    step = item.optString("step", "step_$i"),
+                                    status = item.optString("status", "failed"),
+                                    detail = item.optString("detail", "")
+                                )
+                            )
+                        }
+                    }
+                }
+                val failedJson = json?.optJSONArray("failedSteps")
+                val failedSteps = buildList {
+                    if (failedJson != null) {
+                        for (i in 0 until failedJson.length()) {
+                            val s = failedJson.optString(i, "").trim()
+                            if (s.isNotEmpty()) add(s)
+                        }
+                    }
+                }
+                AccountDeleteReport(
+                    ok = resp.isSuccessful && (json?.optBoolean("ok", false) == true),
+                    partial = json?.optBoolean("partial", false) == true,
+                    failedSteps = failedSteps,
+                    steps = steps,
+                    error = json?.optString("error")?.takeIf { it.isNotBlank() }
+                        ?: if (!resp.isSuccessful) "Account deletion failed (${resp.code})." else null,
+                    auditRetentionDays = json?.optInt("auditRetentionDays", 90) ?: 90
+                )
+            }
+        } catch (t: Throwable) {
+            AccountDeleteReport(
+                ok = false,
+                error = t.message ?: "Network error while requesting account deletion."
+            )
+        }
+    }
 
     private fun executeJson(request: Request): JSONObject {
         client.newCall(request).execute().use { resp ->

@@ -17,6 +17,7 @@ async function check(name: string, fn: () => void | Promise<void>) {
 }
 
 const CREATED_IDS: string[] = [];
+const TEST_OWNER_ID = 'fb:test_skill_engine_owner';
 
 async function runTests() {
   const mode = await ensureHandsRegistryReady();
@@ -44,7 +45,7 @@ async function runTests() {
         ],
       });
       CREATED_IDS.push(skill.id);
-      upsertSkillSync(skill, false);
+      upsertSkillSync(skill, false, TEST_OWNER_ID);
       assert.equal(skill.source, 'ai_compiled');
       assert.equal(skill.variables.length, 1);
       assert.equal(skill.variables[0].name, 'topic');
@@ -73,7 +74,7 @@ async function runTests() {
         referenceScreen: { width: 1920, height: 1080 },
       });
       CREATED_IDS.push(skill.id);
-      upsertSkillSync(skill, false);
+      upsertSkillSync(skill, false, TEST_OWNER_ID);
 
       assert.equal(skill.source, 'recorded');
       assert.deepEqual(skill.referenceScreen, { width: 1920, height: 1080 });
@@ -123,9 +124,9 @@ async function runTests() {
 
     // 4. Persistence & exact trigger match (0 AI calls)
     await check('4. Persisted exact trigger phrase matches locally (0 AI calls)', () => {
-      const loaded = getSkillByIdSync('test-rec-demo-auto');
+      const loaded = getSkillByIdSync('test-rec-demo-auto', TEST_OWNER_ID);
       assert.ok(loaded, 'Skill persisted in registry');
-      const route = routeIntent('Run test recorded demo');
+      const route = routeIntent('Run test recorded demo', undefined, { ownerId: TEST_OWNER_ID });
       assert.equal(route.routeType, 'learned_skill');
       assert.equal(route.skill?.id, 'test-rec-demo-auto');
       assert.ok(route.confidence >= 0.98);
@@ -133,12 +134,12 @@ async function runTests() {
 
     // 5. Parameterized variable extraction & binding (0 AI calls)
     await check('5. Parameterized skill extracts {{topic}} and binds cleanly', () => {
-      const r1 = routeIntent('Search YouTube for physics');
+      const r1 = routeIntent('Search YouTube for physics', undefined, { ownerId: TEST_OWNER_ID });
       assert.equal(r1.routeType, 'skill_with_variables');
       assert.equal(r1.skill?.id, 'test-yt-search-auto');
       assert.equal(r1.extractedVariables.topic, 'physics');
 
-      const r2 = routeIntent('Play YouTube videos about quantum mechanics');
+      const r2 = routeIntent('Play YouTube videos about quantum mechanics', undefined, { ownerId: TEST_OWNER_ID });
       assert.equal(r2.routeType, 'skill_with_variables');
       assert.equal(r2.skill?.id, 'test-yt-search-auto');
       assert.equal(r2.extractedVariables.topic, 'quantum mechanics');
@@ -164,10 +165,10 @@ async function runTests() {
         steps: [{ id: 'b1', mode: 'system', action: 'open_application', targetLabel: 'Open Calculator', appName: 'calc' }],
       }).skill;
       CREATED_IDS.push(sA.id, sB.id);
-      upsertSkillSync(sA, false);
-      upsertSkillSync(sB, false);
+      upsertSkillSync(sA, false, TEST_OWNER_ID);
+      upsertSkillSync(sB, false, TEST_OWNER_ID);
 
-      const route = routeIntent('Prepare daily report');
+      const route = routeIntent('Prepare daily report', undefined, { ownerId: TEST_OWNER_ID });
       assert.equal(route.routeType, 'ambiguous_or_sensitive');
       assert.ok((route.candidates || []).length >= 2, 'Should surface tied skill candidates');
       assert.equal(route.skill, undefined, 'Must not pick a skill blindly when ambiguous');
@@ -192,8 +193,8 @@ async function runTests() {
         stepsCompleted: 1,
         stepsTotal: 1,
         variables: { topic: 'physics' },
-      });
-      const updated = getSkillByIdSync('test-yt-search-auto');
+      }, TEST_OWNER_ID);
+      const updated = getSkillByIdSync('test-yt-search-auto', TEST_OWNER_ID);
       assert.ok(updated);
       assert.equal(updated.runCount, 1);
       assert.equal(updated.successCount, 1);
@@ -204,7 +205,7 @@ async function runTests() {
     console.log('ALL_SKILL_ENGINE_TESTS_PASSED (7/7)');
   } finally {
     for (const id of CREATED_IDS) {
-      deleteSkillSync(id);
+      deleteSkillSync(id, TEST_OWNER_ID);
     }
   }
 }

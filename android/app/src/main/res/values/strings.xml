@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">J.A.R.V.I.S.</string>
+    <string name="accessibility_service_label">J.A.R.V.I.S. Android Hands</string>
+    <string name="accessibility_service_description">Optional user-enabled assistant for reading non-sensitive screen layout and performing approved taps, scrolls, navigation, and text entry. Password fields, PINs, OTPs, and protected screens are strictly blocked. Disabled until you explicitly turn it on.</string>
+    <string name="screen_capture_channel_name">J.A.R.V.I.S. Screen Perception</string>
+    <string name="screen_capture_notification_title">Screen perception active</string>
+    <string name="screen_capture_notification_body">J.A.R.V.I.S. is temporarily analyzing your screen with your permission. Tap Stop to end immediately.</string>
 </resources>

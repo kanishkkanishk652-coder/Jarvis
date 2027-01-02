@@ -67,6 +67,7 @@ export interface CompiledSkillRecord {
   lastSuccessAtMs?: number;
   createdAtMs: number;
   updatedAtMs: number;
+  ownerId?: string;
 }
 
 export interface ExecutionHistoryRecord {
@@ -89,6 +90,7 @@ export interface ExecutionHistoryRecord {
   variables?: Record<string, string>;
   errorMessage?: string;
   createdAtMs: number;
+  ownerId?: string;
 }
 
 export interface EngineCapabilities {
@@ -128,6 +130,7 @@ export interface IntentRouteResult {
 }
 
 export interface RouteIntentContext {
+  ownerId?: string;
   activeApp?: string;
   activeWindowTitle?: string;
   platform?: string;
@@ -310,13 +313,34 @@ function sanitizeHistoryVariables(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-const SKILLS_DIR = path.resolve(process.cwd(), 'skills');
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const SQLITE_PATH = path.resolve(DATA_DIR, 'jarvis_skills.db');
-const FALLBACK_JSON_PATH = path.resolve(DATA_DIR, 'jarvis_skills_fallback.json');
+let SKILLS_DIR = path.resolve(process.cwd(), 'skills');
+let DATA_DIR = path.resolve(process.cwd(), 'data');
+let SQLITE_PATH = path.resolve(DATA_DIR, 'jarvis_skills.db');
+let FALLBACK_JSON_PATH = path.resolve(DATA_DIR, 'jarvis_skills_fallback.json');
 const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const FB_LEGACY_OWNER_RE = /^fb:[A-Za-z0-9_-]{4,128}$/;
 const VAR_PLACEHOLDER_RE = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_]{0,31})\s*\}\}/g;
 const SINGLE_BRACE_VAR_RE = /\{([a-zA-Z_][a-zA-Z0-9_]{0,31})\}/g;
+
+export function isValidLegacyOwnerId(ownerId: string | undefined): ownerId is string {
+  return typeof ownerId === 'string' && FB_LEGACY_OWNER_RE.test(ownerId.trim());
+}
+
+function normalizeOwnerKey(ownerId: string | undefined): string {
+  return typeof ownerId === 'string' ? ownerId.trim() : '';
+}
+
+function requireOwnerKey(ownerId: string | undefined): string {
+  const clean = normalizeOwnerKey(ownerId);
+  if (!clean) {
+    throw new Error('Authenticated ownerId is required for skill registry operations.');
+  }
+  return clean;
+}
+
+function ownerMirrorHash(ownerId: string): string {
+  return crypto.createHash('sha256').update(ownerId).digest('hex').slice(0, 24);
+}
 
 export function slugifySkillId(raw: string): string {
   const cleaned = String(raw || '')
@@ -328,9 +352,17 @@ export function slugifySkillId(raw: string): string {
   return cleaned || `skill-${Date.now().toString(36)}`;
 }
 
-export function safeSkillFilePath(rawId: string): string | null {
+export function safeSkillFilePath(rawId: string, ownerId?: string): string | null {
   const id = String(rawId || '').trim().toLowerCase();
   if (!SKILL_SLUG_RE.test(id)) return null;
+  if (ownerId) {
+    const cleanOwner = normalizeOwnerKey(ownerId);
+    if (!cleanOwner) return null;
+    const ownerDir = path.resolve(SKILLS_DIR, ownerMirrorHash(cleanOwner));
+    const resolved = path.resolve(ownerDir, `${id}.json`);
+    if (!resolved.startsWith(ownerDir + path.sep)) return null;
+    return resolved;
+  }
   const resolved = path.resolve(SKILLS_DIR, `${id}.json`);
   if (!resolved.startsWith(SKILLS_DIR + path.sep)) return null;
   return resolved;
@@ -1393,6 +1425,7 @@ export function compileSkillMetadata(
 
 interface SqliteDbLike {
   exec(sql: string): void;
+  close?: () => void;
   prepare(sql: string): {
     run(...params: unknown[]): unknown;
     get(...params: unknown[]): Record<string, unknown> | undefined;
@@ -1400,33 +1433,96 @@ interface SqliteDbLike {
   };
 }
 
+export interface HandsMigrationResult {
+  status: 'created' | 'already_migrated' | 'migrated' | 'blocked_missing_legacy_owner';
+  skillsCount: number;
+  historyCount: number;
+  backupPath?: string;
+  error?: string;
+}
+
 let sqliteDb: SqliteDbLike | null = null;
 let storageInitialized = false;
 let storageMode: 'sqlite' | 'json-fallback' = 'json-fallback';
+let skillsMigrationStatus: HandsMigrationResult = {
+  status: 'created',
+  skillsCount: 0,
+  historyCount: 0,
+};
 
-interface FallbackStoreData {
+interface OwnerFallbackBucket {
   skills: Record<string, CompiledSkillRecord>;
   history: ExecutionHistoryRecord[];
 }
 
-function readFallbackStore(): FallbackStoreData {
+interface FallbackStoreDataV2 {
+  version: 2;
+  owners: Record<string, OwnerFallbackBucket>;
+}
+
+function readFallbackStore(): FallbackStoreDataV2 {
   try {
-    if (!fs.existsSync(FALLBACK_JSON_PATH)) return { skills: {}, history: [] };
-    const parsed = JSON.parse(fs.readFileSync(FALLBACK_JSON_PATH, 'utf-8')) as Partial<FallbackStoreData>;
+    if (!fs.existsSync(FALLBACK_JSON_PATH)) return { version: 2, owners: {} };
+    const parsed = JSON.parse(fs.readFileSync(FALLBACK_JSON_PATH, 'utf-8')) as Record<string, unknown>;
+    if (parsed && parsed.version === 2 && parsed.owners && typeof parsed.owners === 'object') {
+      return {
+        version: 2,
+        owners: parsed.owners as Record<string, OwnerFallbackBucket>,
+      };
+    }
+    // Legacy flat v1 fallback file — only migrate if JARVIS_LEGACY_OWNER_ID is explicitly set
+    const legacySkills =
+      parsed && parsed.skills && typeof parsed.skills === 'object'
+        ? (parsed.skills as Record<string, CompiledSkillRecord>)
+        : {};
+    const legacyHistory = parsed && Array.isArray(parsed.history) ? (parsed.history as ExecutionHistoryRecord[]) : [];
+    const hasLegacyRows = Object.keys(legacySkills).length > 0 || legacyHistory.length > 0;
+    if (!hasLegacyRows) return { version: 2, owners: {} };
+    const legacyOwner = process.env.JARVIS_LEGACY_OWNER_ID?.trim();
+    if (!isValidLegacyOwnerId(legacyOwner)) {
+      return { version: 2, owners: {} };
+    }
     return {
-      skills: parsed.skills && typeof parsed.skills === 'object' ? parsed.skills : {},
-      history: Array.isArray(parsed.history) ? parsed.history : [],
+      version: 2,
+      owners: {
+        [legacyOwner]: {
+          skills: Object.fromEntries(
+            Object.entries(legacySkills).map(([id, sk]) => [id, { ...sk, ownerId: legacyOwner }])
+          ),
+          history: legacyHistory.map((h) => ({ ...h, ownerId: legacyOwner })),
+        },
+      },
     };
   } catch {
-    return { skills: {}, history: [] };
+    return { version: 2, owners: {} };
   }
 }
 
-function writeFallbackStore(data: FallbackStoreData): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+function getOrCreateFallbackBucket(store: FallbackStoreDataV2, ownerId: string): OwnerFallbackBucket {
+  if (!store.owners[ownerId]) {
+    store.owners[ownerId] = { skills: {}, history: [] };
+  }
+  return store.owners[ownerId];
+}
+
+function writeFallbackStore(data: FallbackStoreDataV2): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   const tmp = `${FALLBACK_JSON_PATH}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 });
   fs.renameSync(tmp, FALLBACK_JSON_PATH);
+}
+
+function isSkillsMigrationBlocked(): boolean {
+  return skillsMigrationStatus.status === 'blocked_missing_legacy_owner';
+}
+
+function assertMigrationUnblocked(): void {
+  if (isSkillsMigrationBlocked()) {
+    throw new Error(
+      skillsMigrationStatus.error ||
+        'MIGRATION_BLOCKED_LEGACY_OWNER_REQUIRED: Set JARVIS_LEGACY_OWNER_ID=fb:<uid> before accessing legacy skills data.'
+    );
+  }
 }
 
 function rowToSkill(row: Record<string, unknown>): CompiledSkillRecord | null {
@@ -1475,6 +1571,7 @@ function rowToSkill(row: Record<string, unknown>): CompiledSkillRecord | null {
       lastSuccessAtMs: typeof row.last_success_at_ms === 'number' ? row.last_success_at_ms : undefined,
       createdAtMs: Number(row.created_at_ms) || Date.now(),
       updatedAtMs: Number(row.updated_at_ms) || Date.now(),
+      ownerId: typeof row.owner_id === 'string' && row.owner_id ? row.owner_id : undefined,
     };
   } catch {
     return null;
@@ -1510,6 +1607,317 @@ function rowToHistory(row: Record<string, unknown>): ExecutionHistoryRecord {
     variables: vars,
     errorMessage: row.error_message ? String(row.error_message) : undefined,
     createdAtMs: Number(row.created_at_ms) || Date.now(),
+    ownerId: typeof row.owner_id === 'string' && row.owner_id ? row.owner_id : undefined,
+  };
+}
+
+const SKILLS_TABLE_DDL = `
+  CREATE TABLE IF NOT EXISTS skills (
+    owner_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT,
+    triggers_json TEXT NOT NULL,
+    aliases_json TEXT NOT NULL,
+    app_requirements_json TEXT NOT NULL,
+    variables_json TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    dependencies_json TEXT NOT NULL,
+    expected_results_json TEXT NOT NULL,
+    verification_conditions_json TEXT NOT NULL,
+    timeout_ms INTEGER NOT NULL,
+    retry_policy_json TEXT NOT NULL,
+    permissions_json TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    compiled_cache_key TEXT NOT NULL,
+    coordinate_dependent INTEGER NOT NULL DEFAULT 0,
+    reference_screen_json TEXT,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    run_count INTEGER NOT NULL DEFAULT 0,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    avg_duration_ms REAL NOT NULL DEFAULT 0,
+    last_run_at_ms INTEGER,
+    last_success_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, id)
+  );
+`;
+
+const HISTORY_TABLE_DDL = `
+  CREATE TABLE IF NOT EXISTS execution_history (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    skill_id TEXT,
+    skill_name TEXT,
+    goal TEXT NOT NULL,
+    plan_source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    ai_calls INTEGER NOT NULL DEFAULT 0,
+    intent_ms REAL NOT NULL DEFAULT 0,
+    skill_lookup_ms REAL NOT NULL DEFAULT 0,
+    ai_plan_ms REAL NOT NULL DEFAULT 0,
+    compile_ms REAL NOT NULL DEFAULT 0,
+    dispatch_ms REAL NOT NULL DEFAULT 0,
+    total_ms REAL NOT NULL DEFAULT 0,
+    recovery_attempts INTEGER NOT NULL DEFAULT 0,
+    steps_completed INTEGER NOT NULL DEFAULT 0,
+    steps_total INTEGER NOT NULL DEFAULT 0,
+    variables_json TEXT,
+    error_message TEXT,
+    created_at_ms INTEGER NOT NULL
+  );
+`;
+
+const OWNER_INDEXES_DDL = `
+  CREATE INDEX IF NOT EXISTS idx_skills_owner_rank ON skills(owner_id, run_count DESC, use_count DESC, updated_at_ms DESC);
+  CREATE INDEX IF NOT EXISTS idx_history_skill_id ON execution_history(skill_id);
+  CREATE INDEX IF NOT EXISTS idx_history_created_at ON execution_history(created_at_ms DESC);
+  CREATE INDEX IF NOT EXISTS idx_history_owner_created ON execution_history(owner_id, created_at_ms DESC);
+  CREATE INDEX IF NOT EXISTS idx_history_owner_skill_created ON execution_history(owner_id, skill_id, created_at_ms DESC);
+`;
+
+function getTableColumns(db: SqliteDbLike, tableName: string): Set<string> | null {
+  const exists = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(tableName);
+  if (!exists) return null;
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  return new Set(cols.map((c) => String(c.name || '')));
+}
+
+function getRowCount(db: SqliteDbLike, tableName: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS c FROM ${tableName}`).get();
+  return Number(row?.c) || 0;
+}
+
+/**
+ * Fail-safe Stage M2 migration for SQLite `skills` and `execution_history`.
+ * Never infers or guesses a legacy owner. If existing rows lack `owner_id`,
+ * migration aborts cleanly unless `JARVIS_LEGACY_OWNER_ID` is explicitly set
+ * to a valid `fb:<uid>` identity.
+ */
+export function migrateSkillsSchemaIfNeeded(
+  db: SqliteDbLike,
+  opts?: { dbFilePath?: string; legacyOwnerId?: string; createBackup?: boolean }
+): HandsMigrationResult {
+  try {
+    db.exec('PRAGMA busy_timeout = 5000;');
+  } catch {
+    // ignore if unsupported by mock db
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at_ms INTEGER NOT NULL,
+      details_json TEXT
+    );
+  `);
+
+  const skillsCols = getTableColumns(db, 'skills');
+  const historyCols = getTableColumns(db, 'execution_history');
+
+  if (!skillsCols && !historyCols) {
+    db.exec(SKILLS_TABLE_DDL);
+    db.exec(HISTORY_TABLE_DDL);
+    db.exec(OWNER_INDEXES_DDL);
+    db.prepare(
+      'INSERT OR IGNORE INTO schema_migrations (id, applied_at_ms, details_json) VALUES (?, ?, ?)'
+    ).run('m2_owner_isolation_v1', Date.now(), JSON.stringify({ status: 'created' }));
+    return { status: 'created', skillsCount: 0, historyCount: 0 };
+  }
+
+  const skillsMigrated = !skillsCols || skillsCols.has('owner_id');
+  const historyMigrated = !historyCols || historyCols.has('owner_id');
+
+  if (skillsMigrated && historyMigrated) {
+    if (!skillsCols) db.exec(SKILLS_TABLE_DDL);
+    if (!historyCols) db.exec(HISTORY_TABLE_DDL);
+    db.exec(OWNER_INDEXES_DDL);
+    db.prepare(
+      'INSERT OR IGNORE INTO schema_migrations (id, applied_at_ms, details_json) VALUES (?, ?, ?)'
+    ).run('m2_owner_isolation_v1', Date.now(), JSON.stringify({ status: 'already_migrated' }));
+    return {
+      status: 'already_migrated',
+      skillsCount: getRowCount(db, 'skills'),
+      historyCount: getRowCount(db, 'execution_history'),
+    };
+  }
+
+  const preSkillsCount = skillsCols ? getRowCount(db, 'skills') : 0;
+  const preHistoryCount = historyCols ? getRowCount(db, 'execution_history') : 0;
+  const hasExistingRows = preSkillsCount > 0 || preHistoryCount > 0;
+
+  const rawLegacyOwner = (opts?.legacyOwnerId ?? process.env.JARVIS_LEGACY_OWNER_ID ?? '').trim();
+  if (hasExistingRows && !isValidLegacyOwnerId(rawLegacyOwner)) {
+    return {
+      status: 'blocked_missing_legacy_owner',
+      skillsCount: preSkillsCount,
+      historyCount: preHistoryCount,
+      error:
+        'MIGRATION_BLOCKED_LEGACY_OWNER_REQUIRED: Existing unscoped SQLite skills/execution_history records require an explicit JARVIS_LEGACY_OWNER_ID=fb:<uid> before migration.',
+    };
+  }
+
+  const assignedOwner = hasExistingRows ? rawLegacyOwner : '';
+
+  let backupPath: string | undefined;
+  if (hasExistingRows && opts?.createBackup !== false && opts?.dbFilePath && fs.existsSync(opts.dbFilePath)) {
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // best effort checkpoint before copy
+    }
+    backupPath = `${opts.dbFilePath}.pre-m2.${Date.now()}.bak`;
+    fs.copyFileSync(opts.dbFilePath, backupPath);
+    try {
+      fs.chmodSync(backupPath, 0o600);
+    } catch {
+      // ignore if filesystem lacks chmod
+    }
+  }
+
+  const colOr = (cols: Set<string> | null, col: string, fallbackSql: string) =>
+    cols && cols.has(col) ? col : fallbackSql;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!skillsMigrated) {
+      db.exec(`DROP TABLE IF EXISTS skills_m2;`);
+      db.exec(SKILLS_TABLE_DDL.replace('CREATE TABLE IF NOT EXISTS skills', 'CREATE TABLE skills_m2'));
+      if (skillsCols && preSkillsCount > 0) {
+        const now = Date.now();
+        const insertSql = `
+          INSERT INTO skills_m2 (
+            owner_id, id, name, description, triggers_json, aliases_json, app_requirements_json,
+            variables_json, strategy, steps_json, dependencies_json, expected_results_json,
+            verification_conditions_json, timeout_ms, retry_policy_json, permissions_json,
+            version, source, compiled_cache_key, coordinate_dependent, reference_screen_json,
+            use_count, run_count, success_count, failure_count, avg_duration_ms,
+            last_run_at_ms, last_success_at_ms, created_at_ms, updated_at_ms
+          )
+          SELECT
+            ?,
+            id,
+            ${colOr(skillsCols, 'name', 'id')},
+            ${colOr(skillsCols, 'description', 'NULL')},
+            ${colOr(skillsCols, 'triggers_json', "'[]'")},
+            ${colOr(skillsCols, 'aliases_json', "'[]'")},
+            ${colOr(skillsCols, 'app_requirements_json', "'[]'")},
+            ${colOr(skillsCols, 'variables_json', "'[]'")},
+            ${colOr(skillsCols, 'strategy', "'hybrid'")},
+            ${colOr(skillsCols, 'steps_json', "'[]'")},
+            ${colOr(skillsCols, 'dependencies_json', "'[]'")},
+            ${colOr(skillsCols, 'expected_results_json', "'[]'")},
+            ${colOr(skillsCols, 'verification_conditions_json', "'[]'")},
+            ${colOr(skillsCols, 'timeout_ms', '15000')},
+            ${colOr(skillsCols, 'retry_policy_json', "'{\"maxRetries\":1,\"backoffMs\":350}'")},
+            ${colOr(skillsCols, 'permissions_json', "'[]'")},
+            ${colOr(skillsCols, 'version', '1')},
+            ${colOr(skillsCols, 'source', "'migrated_json'")},
+            ${colOr(skillsCols, 'compiled_cache_key', "''")},
+            ${colOr(skillsCols, 'coordinate_dependent', '0')},
+            ${colOr(skillsCols, 'reference_screen_json', 'NULL')},
+            ${colOr(skillsCols, 'use_count', '0')},
+            ${colOr(skillsCols, 'run_count', '0')},
+            ${colOr(skillsCols, 'success_count', '0')},
+            ${colOr(skillsCols, 'failure_count', '0')},
+            ${colOr(skillsCols, 'avg_duration_ms', '0')},
+            ${colOr(skillsCols, 'last_run_at_ms', 'NULL')},
+            ${colOr(skillsCols, 'last_success_at_ms', 'NULL')},
+            ${colOr(skillsCols, 'created_at_ms', String(now))},
+            ${colOr(skillsCols, 'updated_at_ms', String(now))}
+          FROM skills
+        `;
+        db.prepare(insertSql).run(assignedOwner);
+      }
+      const postSkillsCount = getRowCount(db, 'skills_m2');
+      if (postSkillsCount !== preSkillsCount) {
+        throw new Error(`Data preservation invariant failed for skills: before=${preSkillsCount}, after=${postSkillsCount}`);
+      }
+      if (skillsCols) db.exec('DROP TABLE skills;');
+      db.exec('ALTER TABLE skills_m2 RENAME TO skills;');
+    } else if (!skillsCols) {
+      db.exec(SKILLS_TABLE_DDL);
+    }
+
+    if (!historyMigrated) {
+      db.exec(`DROP TABLE IF EXISTS execution_history_m2;`);
+      db.exec(HISTORY_TABLE_DDL.replace('CREATE TABLE IF NOT EXISTS execution_history', 'CREATE TABLE execution_history_m2'));
+      if (historyCols && preHistoryCount > 0) {
+        const now = Date.now();
+        const insertSql = `
+          INSERT INTO execution_history_m2 (
+            id, owner_id, skill_id, skill_name, goal, plan_source, status, ai_calls,
+            intent_ms, skill_lookup_ms, ai_plan_ms, compile_ms, dispatch_ms, total_ms,
+            recovery_attempts, steps_completed, steps_total, variables_json, error_message, created_at_ms
+          )
+          SELECT
+            id,
+            ?,
+            ${colOr(historyCols, 'skill_id', 'NULL')},
+            ${colOr(historyCols, 'skill_name', 'NULL')},
+            ${colOr(historyCols, 'goal', "''")},
+            ${colOr(historyCols, 'plan_source', "'compiled_ai'")},
+            ${colOr(historyCols, 'status', "'completed'")},
+            ${colOr(historyCols, 'ai_calls', '0')},
+            ${colOr(historyCols, 'intent_ms', '0')},
+            ${colOr(historyCols, 'skill_lookup_ms', '0')},
+            ${colOr(historyCols, 'ai_plan_ms', '0')},
+            ${colOr(historyCols, 'compile_ms', '0')},
+            ${colOr(historyCols, 'dispatch_ms', '0')},
+            ${colOr(historyCols, 'total_ms', '0')},
+            ${colOr(historyCols, 'recovery_attempts', '0')},
+            ${colOr(historyCols, 'steps_completed', '0')},
+            ${colOr(historyCols, 'steps_total', '0')},
+            ${colOr(historyCols, 'variables_json', 'NULL')},
+            ${colOr(historyCols, 'error_message', 'NULL')},
+            ${colOr(historyCols, 'created_at_ms', String(now))}
+          FROM execution_history
+        `;
+        db.prepare(insertSql).run(assignedOwner);
+      }
+      const postHistoryCount = getRowCount(db, 'execution_history_m2');
+      if (postHistoryCount !== preHistoryCount) {
+        throw new Error(`Data preservation invariant failed for execution_history: before=${preHistoryCount}, after=${postHistoryCount}`);
+      }
+      if (historyCols) db.exec('DROP TABLE execution_history;');
+      db.exec('ALTER TABLE execution_history_m2 RENAME TO execution_history;');
+    } else if (!historyCols) {
+      db.exec(HISTORY_TABLE_DDL);
+    }
+
+    db.exec(OWNER_INDEXES_DDL);
+    db.prepare(
+      'INSERT OR REPLACE INTO schema_migrations (id, applied_at_ms, details_json) VALUES (?, ?, ?)'
+    ).run(
+      'm2_owner_isolation_v1',
+      Date.now(),
+      JSON.stringify({
+        status: 'migrated',
+        skillsCount: preSkillsCount,
+        historyCount: preHistoryCount,
+        backupCreated: Boolean(backupPath),
+      })
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
+
+  return {
+    status: 'migrated',
+    skillsCount: preSkillsCount,
+    historyCount: preHistoryCount,
+    backupPath,
   };
 }
 
@@ -1528,71 +1936,24 @@ async function initSqliteIfPossible(): Promise<void> {
     } catch {
       // ignore if unsupported by filesystem
     }
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      CREATE TABLE IF NOT EXISTS skills (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        description TEXT,
-        triggers_json TEXT NOT NULL,
-        aliases_json TEXT NOT NULL,
-        app_requirements_json TEXT NOT NULL,
-        variables_json TEXT NOT NULL,
-        strategy TEXT NOT NULL,
-        steps_json TEXT NOT NULL,
-        dependencies_json TEXT NOT NULL,
-        expected_results_json TEXT NOT NULL,
-        verification_conditions_json TEXT NOT NULL,
-        timeout_ms INTEGER NOT NULL,
-        retry_policy_json TEXT NOT NULL,
-        permissions_json TEXT NOT NULL,
-        version INTEGER NOT NULL,
-        source TEXT NOT NULL,
-        compiled_cache_key TEXT NOT NULL,
-        coordinate_dependent INTEGER NOT NULL DEFAULT 0,
-        reference_screen_json TEXT,
-        use_count INTEGER NOT NULL DEFAULT 0,
-        run_count INTEGER NOT NULL DEFAULT 0,
-        success_count INTEGER NOT NULL DEFAULT 0,
-        failure_count INTEGER NOT NULL DEFAULT 0,
-        avg_duration_ms REAL NOT NULL DEFAULT 0,
-        last_run_at_ms INTEGER,
-        last_success_at_ms INTEGER,
-        created_at_ms INTEGER NOT NULL,
-        updated_at_ms INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS execution_history (
-        id TEXT PRIMARY KEY,
-        skill_id TEXT,
-        skill_name TEXT,
-        goal TEXT NOT NULL,
-        plan_source TEXT NOT NULL,
-        status TEXT NOT NULL,
-        ai_calls INTEGER NOT NULL DEFAULT 0,
-        intent_ms REAL NOT NULL DEFAULT 0,
-        skill_lookup_ms REAL NOT NULL DEFAULT 0,
-        ai_plan_ms REAL NOT NULL DEFAULT 0,
-        compile_ms REAL NOT NULL DEFAULT 0,
-        dispatch_ms REAL NOT NULL DEFAULT 0,
-        total_ms REAL NOT NULL DEFAULT 0,
-        recovery_attempts INTEGER NOT NULL DEFAULT 0,
-        steps_completed INTEGER NOT NULL DEFAULT 0,
-        steps_total INTEGER NOT NULL DEFAULT 0,
-        variables_json TEXT,
-        error_message TEXT,
-        created_at_ms INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_history_skill_id ON execution_history(skill_id);
-      CREATE INDEX IF NOT EXISTS idx_history_created_at ON execution_history(created_at_ms DESC);
-    `);
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+    const migration = migrateSkillsSchemaIfNeeded(db, {
+      dbFilePath: SQLITE_PATH,
+      createBackup: true,
+    });
+    skillsMigrationStatus = migration;
     sqliteDb = db;
     storageMode = 'sqlite';
+    if (migration.status === 'blocked_missing_legacy_owner') {
+      console.error(`[Jarvis Hands] ${migration.error}`);
+    }
   } catch {
     sqliteDb = null;
     storageMode = 'json-fallback';
   }
-  migrateLegacyJsonSkills();
+  if (!isSkillsMigrationBlocked()) {
+    migrateLegacyJsonSkills();
+  }
 }
 
 export async function ensureHandsRegistryReady(): Promise<'sqlite' | 'json-fallback'> {
@@ -1604,19 +1965,60 @@ export function getRegistryStorageMode(): 'sqlite' | 'json-fallback' {
   return storageMode;
 }
 
+export function getHandsMigrationStatus(): HandsMigrationResult {
+  return { ...skillsMigrationStatus };
+}
+
 export function getHandsSqliteDb(): SqliteDbLike | null {
   return sqliteDb;
+}
+
+/**
+ * Test-only helper so automated suites run exclusively against isolated temporary
+ * SQLite files / fallback stores without touching live `data/jarvis_skills.db`.
+ */
+export async function __configureHandsRegistryForTests(opts: {
+  dataDir: string;
+  skillsDir?: string;
+  dbFileName?: string;
+  forceJsonFallback?: boolean;
+}): Promise<'sqlite' | 'json-fallback'> {
+  try {
+    sqliteDb?.close?.();
+  } catch {
+    // ignore close error
+  }
+  sqliteDb = null;
+  storageInitialized = false;
+  invalidateSkillsCache();
+  DATA_DIR = path.resolve(opts.dataDir);
+  SKILLS_DIR = path.resolve(opts.skillsDir ?? path.join(DATA_DIR, 'skills'));
+  SQLITE_PATH = path.resolve(DATA_DIR, opts.dbFileName ?? 'jarvis_skills.db');
+  FALLBACK_JSON_PATH = path.resolve(DATA_DIR, 'jarvis_skills_fallback.json');
+  skillsMigrationStatus = { status: 'created', skillsCount: 0, historyCount: 0 };
+  if (opts.forceJsonFallback) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    storageInitialized = true;
+    storageMode = 'json-fallback';
+    return 'json-fallback';
+  }
+  return ensureHandsRegistryReady();
 }
 
 function migrateLegacyJsonSkills(): void {
   try {
     if (!fs.existsSync(SKILLS_DIR)) return;
+    const legacyOwner = process.env.JARVIS_LEGACY_OWNER_ID?.trim();
+    if (!isValidLegacyOwnerId(legacyOwner)) {
+      // Do not import unscoped flat JSON files without explicit legacy owner
+      return;
+    }
     const files = fs.readdirSync(SKILLS_DIR).filter((f) => f.endsWith('.json'));
     for (const file of files.slice(0, 100)) {
       const slug = file.slice(0, -5);
       const safePath = safeSkillFilePath(slug);
       if (!safePath) continue;
-      if (getSkillByIdSync(slug)) continue;
+      if (getSkillByIdSync(slug, legacyOwner)) continue;
       try {
         const parsed = JSON.parse(fs.readFileSync(safePath, 'utf-8')) as Record<string, unknown>;
         if (!parsed || !parsed.name || !Array.isArray(parsed.steps) || parsed.steps.length === 0) {
@@ -1640,7 +2042,8 @@ function migrateLegacyJsonSkills(): void {
         skill.useCount = Number(parsed.useCount) || 0;
         skill.createdAtMs = Number(parsed.createdAtMs) || Date.now();
         skill.updatedAtMs = Number(parsed.updatedAtMs) || Date.now();
-        upsertSkillSync(skill, false);
+        skill.ownerId = legacyOwner;
+        upsertSkillSync(skill, false, legacyOwner);
       } catch {
         // Leave malformed legacy files untouched
       }
@@ -1676,64 +2079,115 @@ interface IndexedSkillEntry {
   }>;
 }
 
-let skillsCache: CompiledSkillRecord[] | null = null;
-let skillsByIdCache: Map<string, CompiledSkillRecord> | null = null;
-let indexedSkillsCache: IndexedSkillEntry[] | null = null;
-let handsCacheHits = 0;
-let handsCacheMisses = 0;
-let historyInsertsSincePrune = 0;
-
-function invalidateSkillsCache(): void {
-  skillsCache = null;
-  skillsByIdCache = null;
-  indexedSkillsCache = null;
+interface OwnerSkillsCacheBucket {
+  skills: CompiledSkillRecord[];
+  byId: Map<string, CompiledSkillRecord>;
+  indexed: IndexedSkillEntry[] | null;
+  lastAccessMs: number;
 }
 
-export function getHandsCacheStats(): {
+const MAX_CACHED_OWNERS = 64;
+const ownerSkillsCache = new Map<string, OwnerSkillsCacheBucket>();
+let handsCacheHits = 0;
+let handsCacheMisses = 0;
+const ownerHistoryInsertsSincePrune = new Map<string, number>();
+
+function invalidateSkillsCache(ownerId?: string): void {
+  if (ownerId) {
+    ownerSkillsCache.delete(normalizeOwnerKey(ownerId));
+    return;
+  }
+  ownerSkillsCache.clear();
+}
+
+function pruneOwnerCacheIfNeeded(): void {
+  if (ownerSkillsCache.size <= MAX_CACHED_OWNERS) return;
+  let oldestKey: string | null = null;
+  let oldestTs = Infinity;
+  for (const [k, v] of ownerSkillsCache) {
+    if (v.lastAccessMs < oldestTs) {
+      oldestTs = v.lastAccessMs;
+      oldestKey = k;
+    }
+  }
+  if (oldestKey) ownerSkillsCache.delete(oldestKey);
+}
+
+export function getHandsCacheStats(ownerId?: string): {
   cacheHits: number;
   cacheMisses: number;
   indexedSkills: number;
   storageMode: 'sqlite' | 'json-fallback';
+  migrationStatus: HandsMigrationResult['status'];
 } {
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  const bucket = cleanOwner ? ownerSkillsCache.get(cleanOwner) : undefined;
+  let totalIndexed = 0;
+  if (cleanOwner) {
+    totalIndexed = bucket?.indexed?.length ?? bucket?.skills.length ?? 0;
+  } else {
+    for (const v of ownerSkillsCache.values()) {
+      totalIndexed += v.indexed?.length ?? v.skills.length;
+    }
+  }
   return {
     cacheHits: handsCacheHits,
     cacheMisses: handsCacheMisses,
-    indexedSkills: indexedSkillsCache?.length ?? skillsCache?.length ?? 0,
+    indexedSkills: totalIndexed,
     storageMode,
+    migrationStatus: skillsMigrationStatus.status,
   };
 }
 
-function loadSkillsCache(): CompiledSkillRecord[] {
-  if (skillsCache !== null) {
+function loadSkillsCache(ownerId: string): OwnerSkillsCacheBucket {
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  if (!cleanOwner || isSkillsMigrationBlocked()) {
+    return { skills: [], byId: new Map(), indexed: [], lastAccessMs: Date.now() };
+  }
+  const existing = ownerSkillsCache.get(cleanOwner);
+  if (existing) {
     handsCacheHits += 1;
-    return skillsCache;
+    existing.lastAccessMs = Date.now();
+    return existing;
   }
   handsCacheMisses += 1;
   let rows: CompiledSkillRecord[] = [];
   if (sqliteDb) {
     const rawRows = sqliteDb
-      .prepare('SELECT * FROM skills ORDER BY run_count DESC, use_count DESC, updated_at_ms DESC LIMIT 200')
-      .all();
+      .prepare(
+        'SELECT * FROM skills WHERE owner_id = ? ORDER BY run_count DESC, use_count DESC, updated_at_ms DESC LIMIT 200'
+      )
+      .all(cleanOwner);
     rows = rawRows.map(rowToSkill).filter((s): s is CompiledSkillRecord => Boolean(s));
   } else {
     const store = readFallbackStore();
-    rows = Object.values(store.skills).sort(
-      (a, b) => b.runCount - a.runCount || b.useCount - a.useCount || b.updatedAtMs - a.updatedAtMs
-    );
+    const bucketData = store.owners[cleanOwner];
+    rows = bucketData
+      ? Object.values(bucketData.skills).sort(
+          (a, b) => b.runCount - a.runCount || b.useCount - a.useCount || b.updatedAtMs - a.updatedAtMs
+        )
+      : [];
   }
-  skillsCache = rows;
-  skillsByIdCache = new Map(rows.map((s) => [s.id, s]));
-  indexedSkillsCache = null;
-  return rows;
+  const bucket: OwnerSkillsCacheBucket = {
+    skills: rows,
+    byId: new Map(rows.map((s) => [s.id, s])),
+    indexed: null,
+    lastAccessMs: Date.now(),
+  };
+  ownerSkillsCache.set(cleanOwner, bucket);
+  pruneOwnerCacheIfNeeded();
+  return bucket;
 }
 
-function getIndexedSkills(): IndexedSkillEntry[] {
-  if (indexedSkillsCache !== null && skillsCache !== null) {
+function getIndexedSkills(ownerId: string): IndexedSkillEntry[] {
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  if (!cleanOwner || isSkillsMigrationBlocked()) return [];
+  const bucket = loadSkillsCache(cleanOwner);
+  if (bucket.indexed !== null) {
     handsCacheHits += 1;
-    return indexedSkillsCache;
+    return bucket.indexed;
   }
-  const skills = loadSkillsCache();
-  indexedSkillsCache = skills.map((skill) => {
+  bucket.indexed = bucket.skills.map((skill) => {
     const normName = normalizeIntent(skill.name);
     const normDescription = normalizeIntent(skill.description || '');
     const normTriggers = skill.triggers.map(normalizeIntent).filter(Boolean);
@@ -1789,29 +2243,37 @@ function getIndexedSkills(): IndexedSkillEntry[] {
       fuzzyCandidates,
     };
   });
-  return indexedSkillsCache;
+  return bucket.indexed;
 }
 
-export function getSkillByIdSync(id: string): CompiledSkillRecord | null {
+export function getSkillByIdSync(id: string, ownerId?: string): CompiledSkillRecord | null {
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  if (!cleanOwner || isSkillsMigrationBlocked()) return null;
   const cleanId = String(id || '').trim().toLowerCase();
   if (!SKILL_SLUG_RE.test(cleanId)) return null;
-  if (skillsByIdCache !== null) {
-    const cached = skillsByIdCache.get(cleanId);
+  const bucket = ownerSkillsCache.get(cleanOwner);
+  if (bucket) {
+    const cached = bucket.byId.get(cleanId);
     if (cached) {
       handsCacheHits += 1;
+      bucket.lastAccessMs = Date.now();
       return cached;
     }
   }
   if (sqliteDb) {
-    const row = sqliteDb.prepare('SELECT * FROM skills WHERE id = ?').get(cleanId);
+    const row = sqliteDb
+      .prepare('SELECT * FROM skills WHERE owner_id = ? AND id = ?')
+      .get(cleanOwner, cleanId);
     return row ? rowToSkill(row) : null;
   }
   const store = readFallbackStore();
-  return store.skills[cleanId] || null;
+  return store.owners[cleanOwner]?.skills[cleanId] || null;
 }
 
-export function listSkillsSync(query?: string): CompiledSkillRecord[] {
-  const rows = loadSkillsCache();
+export function listSkillsSync(query?: string, ownerId?: string): CompiledSkillRecord[] {
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  if (!cleanOwner || isSkillsMigrationBlocked()) return [];
+  const rows = loadSkillsCache(cleanOwner).skills;
   const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
   if (!q) return rows;
   return rows.filter(
@@ -1825,55 +2287,64 @@ export function listSkillsSync(query?: string): CompiledSkillRecord[] {
 }
 
 /**
- * Lightweight 1-column use-count bump that avoids re-serializing all 29 JSON
- * columns and preserves the compiled skill routing cache.
+ * Lightweight 1-column use-count bump scoped strictly by owner_id + id.
  */
-export function incrementSkillUseCountSync(id: string): void {
+export function incrementSkillUseCountSync(id: string, ownerId?: string): void {
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  if (!cleanOwner || isSkillsMigrationBlocked()) return;
   const cleanId = String(id || '').trim().toLowerCase();
   if (!SKILL_SLUG_RE.test(cleanId)) return;
   const now = Date.now();
   if (sqliteDb) {
     sqliteDb
-      .prepare('UPDATE skills SET use_count = use_count + 1, updated_at_ms = ? WHERE id = ?')
-      .run(now, cleanId);
+      .prepare('UPDATE skills SET use_count = use_count + 1, updated_at_ms = ? WHERE owner_id = ? AND id = ?')
+      .run(now, cleanOwner, cleanId);
   } else {
     const store = readFallbackStore();
-    if (store.skills[cleanId]) {
-      store.skills[cleanId].useCount += 1;
-      store.skills[cleanId].updatedAtMs = now;
+    const skill = store.owners[cleanOwner]?.skills[cleanId];
+    if (skill) {
+      skill.useCount += 1;
+      skill.updatedAtMs = now;
       writeFallbackStore(store);
     }
   }
-  const cached = skillsByIdCache?.get(cleanId);
+  const cached = ownerSkillsCache.get(cleanOwner)?.byId.get(cleanId);
   if (cached) {
     cached.useCount += 1;
     cached.updatedAtMs = now;
   }
 }
 
-export function upsertSkillSync(skill: CompiledSkillRecord, syncJsonFile: boolean = true): CompiledSkillRecord {
+export function upsertSkillSync(
+  skill: CompiledSkillRecord,
+  syncJsonFile: boolean = true,
+  ownerId?: string
+): CompiledSkillRecord {
+  assertMigrationUnblocked();
+  const effectiveOwner = requireOwnerKey(ownerId ?? skill.ownerId);
   if (!SKILL_SLUG_RE.test(skill.id)) {
     throw new Error('Invalid skill identifier.');
   }
+  const ownedSkill: CompiledSkillRecord = { ...skill, ownerId: effectiveOwner };
   if (sqliteDb) {
     sqliteDb
       .prepare(
         `INSERT INTO skills (
-          id, name, description, triggers_json, aliases_json, app_requirements_json,
+          owner_id, id, name, description, triggers_json, aliases_json, app_requirements_json,
           variables_json, strategy, steps_json, dependencies_json, expected_results_json,
           verification_conditions_json, timeout_ms, retry_policy_json, permissions_json,
           version, source, compiled_cache_key, coordinate_dependent, reference_screen_json,
           use_count, run_count, success_count, failure_count, avg_duration_ms,
           last_run_at_ms, last_success_at_ms, created_at_ms, updated_at_ms
         ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
-          ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
-          ?, ?, ?, ?
+          ?, ?
         )
-        ON CONFLICT(id) DO UPDATE SET
+        ON CONFLICT(owner_id, id) DO UPDATE SET
           name = excluded.name,
           description = excluded.description,
           triggers_json = excluded.triggers_json,
@@ -1903,74 +2374,81 @@ export function upsertSkillSync(skill: CompiledSkillRecord, syncJsonFile: boolea
           updated_at_ms = excluded.updated_at_ms`
       )
       .run(
-        skill.id,
-        skill.name,
-        skill.description ?? null,
-        JSON.stringify(skill.triggers),
-        JSON.stringify(skill.aliases),
-        JSON.stringify(skill.appRequirements),
-        JSON.stringify(skill.variables),
-        skill.strategy,
-        JSON.stringify(skill.steps),
-        JSON.stringify(skill.dependencies),
-        JSON.stringify(skill.expectedResults),
-        JSON.stringify(skill.verificationConditions),
-        skill.timeoutMs,
-        JSON.stringify(skill.retryPolicy),
-        JSON.stringify(skill.permissions),
-        skill.version,
-        skill.source,
-        skill.compiledCacheKey,
-        skill.coordinateDependent ? 1 : 0,
-        skill.referenceScreen ? JSON.stringify(skill.referenceScreen) : null,
-        skill.useCount,
-        skill.runCount,
-        skill.successCount,
-        skill.failureCount,
-        skill.avgDurationMs,
-        skill.lastRunAtMs ?? null,
-        skill.lastSuccessAtMs ?? null,
-        skill.createdAtMs,
-        skill.updatedAtMs
+        effectiveOwner,
+        ownedSkill.id,
+        ownedSkill.name,
+        ownedSkill.description ?? null,
+        JSON.stringify(ownedSkill.triggers),
+        JSON.stringify(ownedSkill.aliases),
+        JSON.stringify(ownedSkill.appRequirements),
+        JSON.stringify(ownedSkill.variables),
+        ownedSkill.strategy,
+        JSON.stringify(ownedSkill.steps),
+        JSON.stringify(ownedSkill.dependencies),
+        JSON.stringify(ownedSkill.expectedResults),
+        JSON.stringify(ownedSkill.verificationConditions),
+        ownedSkill.timeoutMs,
+        JSON.stringify(ownedSkill.retryPolicy),
+        JSON.stringify(ownedSkill.permissions),
+        ownedSkill.version,
+        ownedSkill.source,
+        ownedSkill.compiledCacheKey,
+        ownedSkill.coordinateDependent ? 1 : 0,
+        ownedSkill.referenceScreen ? JSON.stringify(ownedSkill.referenceScreen) : null,
+        ownedSkill.useCount,
+        ownedSkill.runCount,
+        ownedSkill.successCount,
+        ownedSkill.failureCount,
+        ownedSkill.avgDurationMs,
+        ownedSkill.lastRunAtMs ?? null,
+        ownedSkill.lastSuccessAtMs ?? null,
+        ownedSkill.createdAtMs,
+        ownedSkill.updatedAtMs
       );
   } else {
     const store = readFallbackStore();
-    store.skills[skill.id] = skill;
+    const bucket = getOrCreateFallbackBucket(store, effectiveOwner);
+    bucket.skills[ownedSkill.id] = ownedSkill;
     writeFallbackStore(store);
   }
 
-  // Keep skills/<id>.json mirror for user export / portability
+  // Keep owner-partitioned skills/<ownerHash>/<id>.json mirror for portability without collisions
   if (syncJsonFile) {
     try {
-      const jsonPath = safeSkillFilePath(skill.id);
+      const jsonPath = safeSkillFilePath(ownedSkill.id, effectiveOwner);
       if (jsonPath) {
-        fs.mkdirSync(SKILLS_DIR, { recursive: true });
+        fs.mkdirSync(path.dirname(jsonPath), { recursive: true, mode: 0o700 });
         const tmp = `${jsonPath}.tmp.${process.pid}`;
-        fs.writeFileSync(tmp, JSON.stringify(skill, null, 2), 'utf-8');
+        fs.writeFileSync(tmp, JSON.stringify(ownedSkill, null, 2), { encoding: 'utf-8', mode: 0o600 });
         fs.renameSync(tmp, jsonPath);
       }
     } catch {
       // Non-fatal mirror write
     }
   }
-  invalidateSkillsCache();
-  return skill;
+  invalidateSkillsCache(effectiveOwner);
+  return ownedSkill;
 }
 
-export function deleteSkillSync(id: string): boolean {
+export function deleteSkillSync(id: string, ownerId?: string): boolean {
+  assertMigrationUnblocked();
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  if (!cleanOwner) return false;
   const cleanId = String(id || '').trim().toLowerCase();
   if (!SKILL_SLUG_RE.test(cleanId)) return false;
 
   if (sqliteDb) {
-    sqliteDb.prepare('DELETE FROM skills WHERE id = ?').run(cleanId);
+    sqliteDb.prepare('DELETE FROM skills WHERE owner_id = ? AND id = ?').run(cleanOwner, cleanId);
   } else {
     const store = readFallbackStore();
-    delete store.skills[cleanId];
-    writeFallbackStore(store);
+    if (store.owners[cleanOwner]) {
+      delete store.owners[cleanOwner].skills[cleanId];
+      writeFallbackStore(store);
+    }
   }
-  invalidateSkillsCache();
+  invalidateSkillsCache(cleanOwner);
 
-  const jsonPath = safeSkillFilePath(cleanId);
+  const jsonPath = safeSkillFilePath(cleanId, cleanOwner);
   if (jsonPath && fs.existsSync(jsonPath)) {
     try {
       fs.unlinkSync(jsonPath);
@@ -1981,13 +2459,94 @@ export function deleteSkillSync(id: string): boolean {
   return true;
 }
 
-export function recordExecutionHistorySync(entry: Omit<ExecutionHistoryRecord, 'id' | 'createdAtMs'>): ExecutionHistoryRecord {
+export function purgeHandsDataForOwner(ownerId: string): {
+  status: 'purged' | 'skipped_migration_blocked' | 'skipped_invalid_owner';
+  deletedSkills: number;
+  deletedHistory: number;
+  removedMirrorDir: boolean;
+} {
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  if (!cleanOwner || !cleanOwner.startsWith('fb:')) {
+    return { status: 'skipped_invalid_owner', deletedSkills: 0, deletedHistory: 0, removedMirrorDir: false };
+  }
+  if (isSkillsMigrationBlocked()) {
+    // NEVER touch unscoped legacy rows while JARVIS_LEGACY_OWNER_ID is unset.
+    invalidateSkillsCache(cleanOwner);
+    ownerFastPathTelemetry.delete(cleanOwner);
+    ownerHistoryInsertsSincePrune.delete(cleanOwner);
+    return { status: 'skipped_migration_blocked', deletedSkills: 0, deletedHistory: 0, removedMirrorDir: false };
+  }
+
+  let deletedSkills = 0;
+  let deletedHistory = 0;
+  if (sqliteDb) {
+    sqliteDb.exec('BEGIN IMMEDIATE');
+    try {
+      const sRes = sqliteDb.prepare('DELETE FROM skills WHERE owner_id = ?').run(cleanOwner);
+      const hRes = sqliteDb.prepare('DELETE FROM execution_history WHERE owner_id = ?').run(cleanOwner);
+      sqliteDb.exec('COMMIT');
+      deletedSkills = Number((sRes as { changes?: number })?.changes || 0);
+      deletedHistory = Number((hRes as { changes?: number })?.changes || 0);
+    } catch (err) {
+      try {
+        sqliteDb.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  } else {
+    const store = readFallbackStore();
+    const bucket = store.owners[cleanOwner];
+    if (bucket) {
+      deletedSkills = Object.keys(bucket.skills || {}).length;
+      deletedHistory = Array.isArray(bucket.history) ? bucket.history.length : 0;
+      delete store.owners[cleanOwner];
+      writeFallbackStore(store);
+    }
+  }
+
+  let removedMirrorDir = false;
+  const ownerHash = crypto.createHash('sha256').update(cleanOwner).digest('hex').slice(0, 24);
+  const ownerDir = path.resolve(SKILLS_DIR, ownerHash);
+  if (ownerDir.startsWith(SKILLS_DIR + path.sep) && fs.existsSync(ownerDir)) {
+    fs.rmSync(ownerDir, { recursive: true, force: true });
+    removedMirrorDir = true;
+  }
+
+  invalidateSkillsCache(cleanOwner);
+  ownerFastPathTelemetry.delete(cleanOwner);
+  ownerHistoryInsertsSincePrune.delete(cleanOwner);
+  return { status: 'purged', deletedSkills, deletedHistory, removedMirrorDir };
+}
+
+export function recordExecutionHistorySync(
+  entry: Omit<ExecutionHistoryRecord, 'id' | 'createdAtMs'>,
+  ownerId?: string
+): ExecutionHistoryRecord {
+  assertMigrationUnblocked();
+  const effectiveOwner = requireOwnerKey(ownerId ?? entry.ownerId);
   const safeGoal = sanitizeHistoryText(entry.goal, 300) || '';
   const safeError = sanitizeHistoryText(entry.errorMessage, 260);
   const safeVars = sanitizeHistoryVariables(entry.variables);
+  const toNum = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
   const record: ExecutionHistoryRecord = {
     ...entry,
+    ownerId: effectiveOwner,
     goal: safeGoal,
+    aiCalls: toNum(entry.aiCalls),
+    intentMs: toNum(entry.intentMs),
+    skillLookupMs: toNum(entry.skillLookupMs),
+    aiPlanMs: toNum(entry.aiPlanMs),
+    compileMs: toNum(entry.compileMs),
+    dispatchMs: toNum(entry.dispatchMs),
+    totalMs: toNum(entry.totalMs),
+    recoveryAttempts: toNum(entry.recoveryAttempts),
+    stepsCompleted: toNum(entry.stepsCompleted),
+    stepsTotal: toNum(entry.stepsTotal),
     errorMessage: safeError,
     variables: safeVars,
     id: `run-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
@@ -1995,92 +2554,167 @@ export function recordExecutionHistorySync(entry: Omit<ExecutionHistoryRecord, '
   };
 
   if (sqliteDb) {
-    sqliteDb
-      .prepare(
-        `INSERT INTO execution_history (
-          id, skill_id, skill_name, goal, plan_source, status, ai_calls,
-          intent_ms, skill_lookup_ms, ai_plan_ms, compile_ms, dispatch_ms, total_ms,
-          recovery_attempts, steps_completed, steps_total, variables_json, error_message, created_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        record.id,
-        record.skillId ?? null,
-        record.skillName ?? null,
-        record.goal,
-        record.planSource,
-        record.status,
-        record.aiCalls,
-        record.intentMs,
-        record.skillLookupMs,
-        record.aiPlanMs,
-        record.compileMs,
-        record.dispatchMs,
-        record.totalMs,
-        record.recoveryAttempts,
-        record.stepsCompleted,
-        record.stepsTotal,
-        record.variables ? JSON.stringify(record.variables) : null,
-        record.errorMessage ?? null,
-        record.createdAtMs
-      );
-    // Cap history table at 500 entries (prune periodically to avoid subquery scan on every insert)
-    historyInsertsSincePrune += 1;
-    if (historyInsertsSincePrune >= 25) {
-      historyInsertsSincePrune = 0;
-      sqliteDb.exec(
-        `DELETE FROM execution_history WHERE id NOT IN (SELECT id FROM execution_history ORDER BY created_at_ms DESC LIMIT 500)`
-      );
+    let parentSkillUpdated = false;
+    sqliteDb.exec('BEGIN IMMEDIATE');
+    try {
+      sqliteDb
+        .prepare(
+          `INSERT INTO execution_history (
+            id, owner_id, skill_id, skill_name, goal, plan_source, status, ai_calls,
+            intent_ms, skill_lookup_ms, ai_plan_ms, compile_ms, dispatch_ms, total_ms,
+            recovery_attempts, steps_completed, steps_total, variables_json, error_message, created_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          record.id,
+          effectiveOwner,
+          record.skillId ?? null,
+          record.skillName ?? null,
+          record.goal,
+          record.planSource,
+          record.status,
+          record.aiCalls,
+          record.intentMs,
+          record.skillLookupMs,
+          record.aiPlanMs,
+          record.compileMs,
+          record.dispatchMs,
+          record.totalMs,
+          record.recoveryAttempts,
+          record.stepsCompleted,
+          record.stepsTotal,
+          record.variables ? JSON.stringify(record.variables) : null,
+          record.errorMessage ?? null,
+          record.createdAtMs
+        );
+
+      // Update parent skill stats strictly for the same owner_id inside the same transaction
+      if (record.skillId) {
+        const rawSkill = sqliteDb
+          .prepare('SELECT run_count, success_count, failure_count, avg_duration_ms, last_success_at_ms FROM skills WHERE owner_id = ? AND id = ?')
+          .get(effectiveOwner, record.skillId.toLowerCase());
+        if (rawSkill) {
+          const prevRuns = Number(rawSkill.run_count) || 0;
+          const prevAvg = Number(rawSkill.avg_duration_ms) || 0;
+          const nextRuns = prevRuns + 1;
+          const nextAvg =
+            prevRuns === 0
+              ? record.totalMs
+              : Math.round((prevAvg * prevRuns + record.totalMs) / nextRuns);
+          const nextSuccess = (Number(rawSkill.success_count) || 0) + (record.status === 'completed' ? 1 : 0);
+          const nextFail = (Number(rawSkill.failure_count) || 0) + (record.status === 'failed' ? 1 : 0);
+          const nextLastSuccess =
+            record.status === 'completed' ? record.createdAtMs : rawSkill.last_success_at_ms ?? null;
+          sqliteDb
+            .prepare(
+              `UPDATE skills SET
+                run_count = ?, success_count = ?, failure_count = ?, avg_duration_ms = ?,
+                last_run_at_ms = ?, last_success_at_ms = ?, updated_at_ms = ?
+               WHERE owner_id = ? AND id = ?`
+            )
+            .run(
+              nextRuns,
+              nextSuccess,
+              nextFail,
+              nextAvg,
+              record.createdAtMs,
+              nextLastSuccess,
+              record.createdAtMs,
+              effectiveOwner,
+              record.skillId.toLowerCase()
+            );
+          parentSkillUpdated = true;
+        }
+      }
+
+      // Per-owner history cap (500 entries per owner — one user can never evict another user's history)
+      const nextCount = (ownerHistoryInsertsSincePrune.get(effectiveOwner) ?? 0) + 1;
+      if (nextCount >= 25) {
+        ownerHistoryInsertsSincePrune.set(effectiveOwner, 0);
+        sqliteDb
+          .prepare(
+            `DELETE FROM execution_history
+             WHERE owner_id = ?
+               AND id NOT IN (
+                 SELECT id FROM execution_history
+                 WHERE owner_id = ?
+                 ORDER BY created_at_ms DESC
+                 LIMIT 500
+               )`
+          )
+          .run(effectiveOwner, effectiveOwner);
+      } else {
+        ownerHistoryInsertsSincePrune.set(effectiveOwner, nextCount);
+      }
+
+      sqliteDb.exec('COMMIT');
+    } catch (err) {
+      try {
+        sqliteDb.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+    if (parentSkillUpdated) {
+      invalidateSkillsCache(effectiveOwner);
     }
   } else {
     const store = readFallbackStore();
-    store.history.unshift(record);
-    store.history = store.history.slice(0, 500);
-    writeFallbackStore(store);
-  }
-
-  // Update parent skill stats
-  if (record.skillId) {
-    const skill = getSkillByIdSync(record.skillId);
-    if (skill) {
-      const nextRuns = skill.runCount + 1;
-      const nextAvg =
-        skill.runCount === 0
-          ? record.totalMs
-          : Math.round(((skill.avgDurationMs * skill.runCount) + record.totalMs) / nextRuns);
-      skill.runCount = nextRuns;
-      if (record.status === 'completed') {
-        skill.successCount += 1;
-        skill.lastSuccessAtMs = record.createdAtMs;
-      } else if (record.status === 'failed') {
-        skill.failureCount += 1;
+    const bucket = getOrCreateFallbackBucket(store, effectiveOwner);
+    bucket.history.unshift(record);
+    bucket.history = bucket.history.slice(0, 500);
+    if (record.skillId) {
+      const skill = bucket.skills[record.skillId.toLowerCase()];
+      if (skill) {
+        const nextRuns = skill.runCount + 1;
+        skill.avgDurationMs =
+          skill.runCount === 0
+            ? record.totalMs
+            : Math.round((skill.avgDurationMs * skill.runCount + record.totalMs) / nextRuns);
+        skill.runCount = nextRuns;
+        if (record.status === 'completed') {
+          skill.successCount += 1;
+          skill.lastSuccessAtMs = record.createdAtMs;
+        } else if (record.status === 'failed') {
+          skill.failureCount += 1;
+        }
+        skill.lastRunAtMs = record.createdAtMs;
+        skill.updatedAtMs = record.createdAtMs;
+        invalidateSkillsCache(effectiveOwner);
       }
-      skill.avgDurationMs = nextAvg;
-      skill.lastRunAtMs = record.createdAtMs;
-      skill.updatedAtMs = record.createdAtMs;
-      upsertSkillSync(skill, false);
     }
+    writeFallbackStore(store);
   }
 
   return record;
 }
 
-export function listExecutionHistorySync(skillId?: string, limit: number = 40): ExecutionHistoryRecord[] {
+export function listExecutionHistorySync(
+  skillId?: string,
+  limit: number = 40,
+  ownerId?: string
+): ExecutionHistoryRecord[] {
+  const cleanOwner = normalizeOwnerKey(ownerId);
+  if (!cleanOwner || isSkillsMigrationBlocked()) return [];
   const safeLimit = Math.max(1, Math.min(200, Math.floor(limit || 40)));
   if (sqliteDb) {
     if (skillId && SKILL_SLUG_RE.test(skillId.trim().toLowerCase())) {
       const rows = sqliteDb
-        .prepare('SELECT * FROM execution_history WHERE skill_id = ? ORDER BY created_at_ms DESC LIMIT ?')
-        .all(skillId.trim().toLowerCase(), safeLimit);
+        .prepare(
+          'SELECT * FROM execution_history WHERE owner_id = ? AND skill_id = ? ORDER BY created_at_ms DESC LIMIT ?'
+        )
+        .all(cleanOwner, skillId.trim().toLowerCase(), safeLimit);
       return rows.map(rowToHistory);
     }
     const rows = sqliteDb
-      .prepare('SELECT * FROM execution_history ORDER BY created_at_ms DESC LIMIT ?')
-      .all(safeLimit);
+      .prepare('SELECT * FROM execution_history WHERE owner_id = ? ORDER BY created_at_ms DESC LIMIT ?')
+      .all(cleanOwner, safeLimit);
     return rows.map(rowToHistory);
   }
   const store = readFallbackStore();
-  const filtered = skillId ? store.history.filter((h) => h.skillId === skillId) : store.history;
+  const list = store.owners[cleanOwner]?.history ?? [];
+  const filtered = skillId ? list.filter((h) => h.skillId === skillId.trim().toLowerCase()) : list;
   return filtered.slice(0, safeLimit);
 }
 
@@ -2242,136 +2876,179 @@ export interface FastPathMatchDecision {
 }
 
 const MAX_MATCH_DECISION_LOG = 100;
-const fastPathTelemetry = {
-  matchAttempts: 0,
-  fastPathMatches: 0,
-  ambiguousMatches: 0,
-  failedMatches: 0,
-  fallbackCount: 0,
-  fastPathSuccesses: 0,
-  fastPathFailures: 0,
-  fastPathCancelled: 0,
-  aiCallsSaved: 0,
-  totalMatcherMs: 0,
-  totalLookupMs: 0,
-  totalParamExtractMs: 0,
-  totalParamValidationMs: 0,
-  totalBatchBuildMs: 0,
-  totalDispatchMs: 0,
-  totalCancelMs: 0,
-  dispatchCount: 0,
-  cancelCount: 0,
-  lastMatchConfidence: 0,
-  recentDecisions: [] as FastPathMatchDecision[],
-};
 
-function recordMatchDecision(decision: FastPathMatchDecision): void {
-  fastPathTelemetry.matchAttempts += 1;
-  fastPathTelemetry.totalMatcherMs += decision.intentMs;
-  fastPathTelemetry.totalLookupMs += decision.skillLookupMs;
-  fastPathTelemetry.totalParamExtractMs += decision.paramExtractMs;
-  fastPathTelemetry.lastMatchConfidence = decision.confidence;
+interface FastPathTelemetryStore {
+  matchAttempts: number;
+  fastPathMatches: number;
+  ambiguousMatches: number;
+  failedMatches: number;
+  fallbackCount: number;
+  fastPathSuccesses: number;
+  fastPathFailures: number;
+  fastPathCancelled: number;
+  aiCallsSaved: number;
+  totalMatcherMs: number;
+  totalLookupMs: number;
+  totalParamExtractMs: number;
+  totalParamValidationMs: number;
+  totalBatchBuildMs: number;
+  totalDispatchMs: number;
+  totalCancelMs: number;
+  dispatchCount: number;
+  cancelCount: number;
+  lastMatchConfidence: number;
+  recentDecisions: FastPathMatchDecision[];
+  lastAccessMs: number;
+}
+
+function emptyFastPathTelemetry(): FastPathTelemetryStore {
+  return {
+    matchAttempts: 0,
+    fastPathMatches: 0,
+    ambiguousMatches: 0,
+    failedMatches: 0,
+    fallbackCount: 0,
+    fastPathSuccesses: 0,
+    fastPathFailures: 0,
+    fastPathCancelled: 0,
+    aiCallsSaved: 0,
+    totalMatcherMs: 0,
+    totalLookupMs: 0,
+    totalParamExtractMs: 0,
+    totalParamValidationMs: 0,
+    totalBatchBuildMs: 0,
+    totalDispatchMs: 0,
+    totalCancelMs: 0,
+    dispatchCount: 0,
+    cancelCount: 0,
+    lastMatchConfidence: 0,
+    recentDecisions: [],
+    lastAccessMs: Date.now(),
+  };
+}
+
+const ownerFastPathTelemetry = new Map<string, FastPathTelemetryStore>();
+const TELEMETRY_DEFAULT_BUCKET = '__unscoped__';
+
+function getFastPathStore(ownerId?: string): FastPathTelemetryStore {
+  const key = normalizeOwnerKey(ownerId) || TELEMETRY_DEFAULT_BUCKET;
+  let store = ownerFastPathTelemetry.get(key);
+  if (!store) {
+    if (ownerFastPathTelemetry.size >= MAX_CACHED_OWNERS) {
+      let oldestKey: string | null = null;
+      let oldestTs = Infinity;
+      for (const [k, v] of ownerFastPathTelemetry) {
+        if (v.lastAccessMs < oldestTs) {
+          oldestTs = v.lastAccessMs;
+          oldestKey = k;
+        }
+      }
+      if (oldestKey) ownerFastPathTelemetry.delete(oldestKey);
+    }
+    store = emptyFastPathTelemetry();
+    ownerFastPathTelemetry.set(key, store);
+  }
+  store.lastAccessMs = Date.now();
+  return store;
+}
+
+function recordMatchDecision(decision: FastPathMatchDecision, ownerId?: string): void {
+  const t = getFastPathStore(ownerId);
+  t.matchAttempts += 1;
+  t.totalMatcherMs += decision.intentMs;
+  t.totalLookupMs += decision.skillLookupMs;
+  t.totalParamExtractMs += decision.paramExtractMs;
+  t.lastMatchConfidence = decision.confidence;
   if (decision.routeType === 'learned_skill' || decision.routeType === 'skill_with_variables') {
-    fastPathTelemetry.fastPathMatches += 1;
+    t.fastPathMatches += 1;
   } else if (decision.routeType === 'ambiguous_or_sensitive' && decision.skillId === undefined) {
-    fastPathTelemetry.ambiguousMatches += 1;
+    t.ambiguousMatches += 1;
   } else if (decision.routeType === 'new_task') {
-    fastPathTelemetry.failedMatches += 1;
-    fastPathTelemetry.fallbackCount += 1;
+    t.failedMatches += 1;
+    t.fallbackCount += 1;
   }
   const safeDecision: FastPathMatchDecision = {
     ...decision,
     reason: sanitizeHistoryText(decision.reason, 220) || '',
   };
-  fastPathTelemetry.recentDecisions.unshift(safeDecision);
-  if (fastPathTelemetry.recentDecisions.length > MAX_MATCH_DECISION_LOG) {
-    fastPathTelemetry.recentDecisions.length = MAX_MATCH_DECISION_LOG;
+  t.recentDecisions.unshift(safeDecision);
+  if (t.recentDecisions.length > MAX_MATCH_DECISION_LOG) {
+    t.recentDecisions.length = MAX_MATCH_DECISION_LOG;
   }
 }
 
-export function recordFastPathDispatchMetrics(input: {
-  status: 'completed' | 'failed' | 'cancelled' | 'paused';
-  paramValidationMs?: number;
-  batchBuildMs?: number;
-  dispatchMs?: number;
-  cancelMs?: number;
-  aiCallsSaved?: number;
-}): void {
+export function recordFastPathDispatchMetrics(
+  input: {
+    status: 'completed' | 'failed' | 'cancelled' | 'paused';
+    paramValidationMs?: number;
+    batchBuildMs?: number;
+    dispatchMs?: number;
+    cancelMs?: number;
+    aiCallsSaved?: number;
+  },
+  ownerId?: string
+): void {
+  const t = getFastPathStore(ownerId);
   if (typeof input.paramValidationMs === 'number' && Number.isFinite(input.paramValidationMs)) {
-    fastPathTelemetry.totalParamValidationMs += Math.max(0, input.paramValidationMs);
+    t.totalParamValidationMs += Math.max(0, input.paramValidationMs);
   }
   if (typeof input.batchBuildMs === 'number' && Number.isFinite(input.batchBuildMs)) {
-    fastPathTelemetry.totalBatchBuildMs += Math.max(0, input.batchBuildMs);
+    t.totalBatchBuildMs += Math.max(0, input.batchBuildMs);
   }
   if (typeof input.dispatchMs === 'number' && Number.isFinite(input.dispatchMs)) {
-    fastPathTelemetry.totalDispatchMs += Math.max(0, input.dispatchMs);
-    fastPathTelemetry.dispatchCount += 1;
+    t.totalDispatchMs += Math.max(0, input.dispatchMs);
+    t.dispatchCount += 1;
   }
   if (typeof input.cancelMs === 'number' && Number.isFinite(input.cancelMs)) {
-    fastPathTelemetry.totalCancelMs += Math.max(0, input.cancelMs);
-    fastPathTelemetry.cancelCount += 1;
+    t.totalCancelMs += Math.max(0, input.cancelMs);
+    t.cancelCount += 1;
   }
   if (typeof input.aiCallsSaved === 'number' && input.aiCallsSaved > 0) {
-    fastPathTelemetry.aiCallsSaved += Math.floor(input.aiCallsSaved);
+    t.aiCallsSaved += Math.floor(input.aiCallsSaved);
   }
-  if (input.status === 'completed') fastPathTelemetry.fastPathSuccesses += 1;
-  else if (input.status === 'failed') fastPathTelemetry.fastPathFailures += 1;
-  else if (input.status === 'cancelled') fastPathTelemetry.fastPathCancelled += 1;
+  if (input.status === 'completed') t.fastPathSuccesses += 1;
+  else if (input.status === 'failed') t.fastPathFailures += 1;
+  else if (input.status === 'cancelled') t.fastPathCancelled += 1;
 }
 
-export function getSkillFastPathMetrics() {
-  const attempts = fastPathTelemetry.matchAttempts;
-  const dispatches = fastPathTelemetry.dispatchCount;
-  const outcomes = fastPathTelemetry.fastPathSuccesses + fastPathTelemetry.fastPathFailures;
+export function getSkillFastPathMetrics(ownerId?: string) {
+  const t = ownerId
+    ? ownerFastPathTelemetry.get(normalizeOwnerKey(ownerId)) ?? emptyFastPathTelemetry()
+    : getFastPathStore(undefined);
+  const attempts = t.matchAttempts;
+  const dispatches = t.dispatchCount;
+  const outcomes = t.fastPathSuccesses + t.fastPathFailures;
   return {
     matchAttempts: attempts,
-    fastPathMatches: fastPathTelemetry.fastPathMatches,
-    ambiguousMatches: fastPathTelemetry.ambiguousMatches,
-    failedMatches: fastPathTelemetry.failedMatches,
-    fallbackCount: fastPathTelemetry.fallbackCount,
-    fallbackRate: attempts > 0 ? Number((fastPathTelemetry.fallbackCount / attempts).toFixed(4)) : 0,
-    fastPathSuccesses: fastPathTelemetry.fastPathSuccesses,
-    fastPathFailures: fastPathTelemetry.fastPathFailures,
-    fastPathCancelled: fastPathTelemetry.fastPathCancelled,
-    fastPathSuccessRate: outcomes > 0 ? Number((fastPathTelemetry.fastPathSuccesses / outcomes).toFixed(4)) : 0,
-    aiCallsSaved: fastPathTelemetry.aiCallsSaved,
-    avgMatcherLatencyMs: attempts > 0 ? Number((fastPathTelemetry.totalMatcherMs / attempts).toFixed(3)) : 0,
-    avgSkillLookupMs: attempts > 0 ? Number((fastPathTelemetry.totalLookupMs / attempts).toFixed(3)) : 0,
-    avgParamExtractMs: attempts > 0 ? Number((fastPathTelemetry.totalParamExtractMs / attempts).toFixed(3)) : 0,
-    avgParamValidationMs: dispatches > 0 ? Number((fastPathTelemetry.totalParamValidationMs / dispatches).toFixed(3)) : 0,
-    avgBatchBuildMs: dispatches > 0 ? Number((fastPathTelemetry.totalBatchBuildMs / dispatches).toFixed(3)) : 0,
-    avgDispatchLatencyMs: dispatches > 0 ? Number((fastPathTelemetry.totalDispatchMs / dispatches).toFixed(3)) : 0,
-    avgCancelLatencyMs:
-      fastPathTelemetry.cancelCount > 0
-        ? Number((fastPathTelemetry.totalCancelMs / fastPathTelemetry.cancelCount).toFixed(3))
-        : 0,
-    lastMatchConfidence: fastPathTelemetry.lastMatchConfidence,
+    fastPathMatches: t.fastPathMatches,
+    ambiguousMatches: t.ambiguousMatches,
+    failedMatches: t.failedMatches,
+    fallbackCount: t.fallbackCount,
+    fallbackRate: attempts > 0 ? Number((t.fallbackCount / attempts).toFixed(4)) : 0,
+    fastPathSuccesses: t.fastPathSuccesses,
+    fastPathFailures: t.fastPathFailures,
+    fastPathCancelled: t.fastPathCancelled,
+    fastPathSuccessRate: outcomes > 0 ? Number((t.fastPathSuccesses / outcomes).toFixed(4)) : 0,
+    aiCallsSaved: t.aiCallsSaved,
+    avgMatcherLatencyMs: attempts > 0 ? Number((t.totalMatcherMs / attempts).toFixed(3)) : 0,
+    avgSkillLookupMs: attempts > 0 ? Number((t.totalLookupMs / attempts).toFixed(3)) : 0,
+    avgParamExtractMs: attempts > 0 ? Number((t.totalParamExtractMs / attempts).toFixed(3)) : 0,
+    avgParamValidationMs: dispatches > 0 ? Number((t.totalParamValidationMs / dispatches).toFixed(3)) : 0,
+    avgBatchBuildMs: dispatches > 0 ? Number((t.totalBatchBuildMs / dispatches).toFixed(3)) : 0,
+    avgDispatchLatencyMs: dispatches > 0 ? Number((t.totalDispatchMs / dispatches).toFixed(3)) : 0,
+    avgCancelLatencyMs: t.cancelCount > 0 ? Number((t.totalCancelMs / t.cancelCount).toFixed(3)) : 0,
+    lastMatchConfidence: t.lastMatchConfidence,
     thresholds: { ...SKILL_MATCH_THRESHOLDS },
-    recentDecisions: fastPathTelemetry.recentDecisions.slice(0, 20),
+    recentDecisions: t.recentDecisions.slice(0, 20),
   };
 }
 
-export function resetSkillFastPathMetrics(): void {
-  fastPathTelemetry.matchAttempts = 0;
-  fastPathTelemetry.fastPathMatches = 0;
-  fastPathTelemetry.ambiguousMatches = 0;
-  fastPathTelemetry.failedMatches = 0;
-  fastPathTelemetry.fallbackCount = 0;
-  fastPathTelemetry.fastPathSuccesses = 0;
-  fastPathTelemetry.fastPathFailures = 0;
-  fastPathTelemetry.fastPathCancelled = 0;
-  fastPathTelemetry.aiCallsSaved = 0;
-  fastPathTelemetry.totalMatcherMs = 0;
-  fastPathTelemetry.totalLookupMs = 0;
-  fastPathTelemetry.totalParamExtractMs = 0;
-  fastPathTelemetry.totalParamValidationMs = 0;
-  fastPathTelemetry.totalBatchBuildMs = 0;
-  fastPathTelemetry.totalDispatchMs = 0;
-  fastPathTelemetry.totalCancelMs = 0;
-  fastPathTelemetry.dispatchCount = 0;
-  fastPathTelemetry.cancelCount = 0;
-  fastPathTelemetry.lastMatchConfidence = 0;
-  fastPathTelemetry.recentDecisions = [];
+export function resetSkillFastPathMetrics(ownerId?: string): void {
+  if (ownerId) {
+    ownerFastPathTelemetry.delete(normalizeOwnerKey(ownerId));
+    return;
+  }
+  ownerFastPathTelemetry.clear();
 }
 
 export function routeIntent(
@@ -2380,11 +3057,12 @@ export function routeIntent(
   context?: RouteIntentContext
 ): IntentRouteResult {
   const t0 = performance.now();
+  const ownerId = normalizeOwnerKey(context?.ownerId);
   const goalTrimmed = goal.trim();
   const normGoal = normalizeIntent(goal);
   const canonGoal = canonicalizeIntentPhrase(goal);
   const lookupStart = performance.now();
-  const indexed = getIndexedSkills();
+  const indexed = ownerId ? getIndexedSkills(ownerId) : [];
   const skills = indexed.map((e) => e.skill);
   const goalTokens = tokenizeIntent(goal);
   const goalBigrams = charBigrams(goal);
@@ -2574,16 +3252,19 @@ export function routeIntent(
       }));
       const intentMs = Number((performance.now() - t0).toFixed(2));
       const reason = `Multiple saved skills match "${goal.slice(0, 60)}" (${candidates.map((c) => c.name).join(', ')}). Please pick which one to run.`;
-      recordMatchDecision({
-        atMs: Date.now(),
-        routeType: 'ambiguous_or_sensitive',
-        confidence: Number(top.score.toFixed(3)),
-        matchTier: top.tier,
-        intentMs,
-        skillLookupMs,
-        paramExtractMs: extractMsRounded,
-        reason,
-      });
+      recordMatchDecision(
+        {
+          atMs: Date.now(),
+          routeType: 'ambiguous_or_sensitive',
+          confidence: Number(top.score.toFixed(3)),
+          matchTier: top.tier,
+          intentMs,
+          skillLookupMs,
+          paramExtractMs: extractMsRounded,
+          reason,
+        },
+        ownerId
+      );
       return {
         routeType: 'ambiguous_or_sensitive',
         confidence: Number(top.score.toFixed(3)),
@@ -2601,18 +3282,21 @@ export function routeIntent(
     const routeType: IntentRouteType = hasExtractedVars ? 'skill_with_variables' : 'learned_skill';
     const intentMs = Number((performance.now() - t0).toFixed(2));
     const confidence = Number(top.score.toFixed(3));
-    recordMatchDecision({
-      atMs: Date.now(),
-      routeType,
-      confidence,
-      skillId: top.skill.id,
-      skillName: top.skill.name,
-      matchTier: top.tier,
-      intentMs,
-      skillLookupMs,
-      paramExtractMs: extractMsRounded,
-      reason: top.reason,
-    });
+    recordMatchDecision(
+      {
+        atMs: Date.now(),
+        routeType,
+        confidence,
+        skillId: top.skill.id,
+        skillName: top.skill.name,
+        matchTier: top.tier,
+        intentMs,
+        skillLookupMs,
+        paramExtractMs: extractMsRounded,
+        reason: top.reason,
+      },
+      ownerId
+    );
     return {
       routeType,
       confidence,
@@ -2633,17 +3317,20 @@ export function routeIntent(
     if (partial) {
       const intentMs = Number((performance.now() - t0).toFixed(2));
       const reason = `Looks like a modification to "${partial.name}"`;
-      recordMatchDecision({
-        atMs: Date.now(),
-        routeType: 'workflow_modification',
-        confidence: 0.65,
-        skillId: partial.id,
-        skillName: partial.name,
-        intentMs,
-        skillLookupMs,
-        paramExtractMs: extractMsRounded,
-        reason,
-      });
+      recordMatchDecision(
+        {
+          atMs: Date.now(),
+          routeType: 'workflow_modification',
+          confidence: 0.65,
+          skillId: partial.id,
+          skillName: partial.name,
+          intentMs,
+          skillLookupMs,
+          paramExtractMs: extractMsRounded,
+          reason,
+        },
+        ownerId
+      );
       return {
         routeType: 'workflow_modification',
         confidence: 0.65,
@@ -2662,15 +3349,18 @@ export function routeIntent(
   if (sensitiveHit) {
     const intentMs = Number((performance.now() - t0).toFixed(2));
     const reason = `Sensitive task requires approval: ${sensitiveHit.reason}`;
-    recordMatchDecision({
-      atMs: Date.now(),
-      routeType: 'ambiguous_or_sensitive',
-      confidence: 0.5,
-      intentMs,
-      skillLookupMs,
-      paramExtractMs: extractMsRounded,
-      reason,
-    });
+    recordMatchDecision(
+      {
+        atMs: Date.now(),
+        routeType: 'ambiguous_or_sensitive',
+        confidence: 0.5,
+        intentMs,
+        skillLookupMs,
+        paramExtractMs: extractMsRounded,
+        reason,
+      },
+      ownerId
+    );
     return {
       routeType: 'ambiguous_or_sensitive',
       confidence: 0.5,
@@ -2684,15 +3374,18 @@ export function routeIntent(
 
   const intentMs = Number((performance.now() - t0).toFixed(2));
   const reason = 'No matching local skill found — ready for single-shot AI planner.';
-  recordMatchDecision({
-    atMs: Date.now(),
-    routeType: 'new_task',
-    confidence: 0,
-    intentMs,
-    skillLookupMs,
-    paramExtractMs: extractMsRounded,
-    reason,
-  });
+  recordMatchDecision(
+    {
+      atMs: Date.now(),
+      routeType: 'new_task',
+      confidence: 0,
+      intentMs,
+      skillLookupMs,
+      paramExtractMs: extractMsRounded,
+      reason,
+    },
+    ownerId
+  );
   return {
     routeType: 'new_task',
     confidence: 0,
@@ -3186,7 +3879,7 @@ export async function executeLearnedSkillFastPath(
   const started = performance.now();
   const explicitSkill =
     input.explicitSkillId && input.explicitSkillId.trim()
-      ? getSkillByIdSync(input.explicitSkillId.trim())
+      ? getSkillByIdSync(input.explicitSkillId.trim(), input.ownerId)
       : null;
 
   const route: IntentRouteResult = explicitSkill
@@ -3215,7 +3908,7 @@ export async function executeLearnedSkillFastPath(
             (pair): pair is [string, string] => typeof pair[1] === 'string'
           )
         ),
-        input.context
+        { ...input.context, ownerId: input.ownerId }
       );
 
   const baseTelemetry = {
@@ -3269,11 +3962,14 @@ export async function executeLearnedSkillFastPath(
   baseTelemetry.batchBuildMs = batch.batchBuildMs;
 
   if (!batch.ok) {
-    recordFastPathDispatchMetrics({
-      status: 'failed',
-      paramValidationMs: batch.validationMs,
-      batchBuildMs: batch.batchBuildMs,
-    });
+    recordFastPathDispatchMetrics(
+      {
+        status: 'failed',
+        paramValidationMs: batch.validationMs,
+        batchBuildMs: batch.batchBuildMs,
+      },
+      input.ownerId
+    );
     return {
       ok: false,
       handledByFastPath: true,
@@ -3313,12 +4009,15 @@ export async function executeLearnedSkillFastPath(
   });
 
   if (batch.requiresConfirmation) {
-    recordFastPathDispatchMetrics({
-      status: 'paused',
-      paramValidationMs: batch.validationMs,
-      batchBuildMs: batch.batchBuildMs,
-      aiCallsSaved: 1,
-    });
+    recordFastPathDispatchMetrics(
+      {
+        status: 'paused',
+        paramValidationMs: batch.validationMs,
+        batchBuildMs: batch.batchBuildMs,
+        aiCallsSaved: 1,
+      },
+      input.ownerId
+    );
     return {
       ok: false,
       handledByFastPath: true,
@@ -3335,7 +4034,10 @@ export async function executeLearnedSkillFastPath(
   const abortSignal = input.supervisor.getAbortSignal(task.id);
   if (abortSignal?.aborted) {
     const confirmed = input.supervisor.confirmTaskCancelled(task.id, input.ownerId, 'Cancelled before execution.');
-    recordFastPathDispatchMetrics({ status: 'cancelled', paramValidationMs: batch.validationMs, batchBuildMs: batch.batchBuildMs });
+    recordFastPathDispatchMetrics(
+      { status: 'cancelled', paramValidationMs: batch.validationMs, batchBuildMs: batch.batchBuildMs },
+      input.ownerId
+    );
     return {
       ok: false,
       handledByFastPath: true,
@@ -3365,31 +4067,37 @@ export async function executeLearnedSkillFastPath(
       const updated = execRes.cancelConfirmed
         ? input.supervisor.confirmTaskCancelled(task.id, input.ownerId, execRes.error || 'Cancelled by user.')
         : input.supervisor.getTask(task.id, input.ownerId);
-      recordFastPathDispatchMetrics({
-        status: 'cancelled',
-        paramValidationMs: batch.validationMs,
-        batchBuildMs: batch.batchBuildMs,
-        dispatchMs,
-        aiCallsSaved: 1,
-      });
-      recordExecutionHistorySync({
-        skillId: route.skill.id,
-        skillName: route.skill.name,
-        goal: input.goal.slice(0, 300),
-        planSource: 'skill',
-        status: 'stopped',
-        aiCalls: 0,
-        intentMs: route.intentMs,
-        skillLookupMs: route.skillLookupMs,
-        aiPlanMs: 0,
-        compileMs: batch.batchBuildMs,
-        dispatchMs,
-        totalMs: Number((performance.now() - started).toFixed(2)),
-        recoveryAttempts: 0,
-        stepsCompleted: execRes.completed || 0,
-        stepsTotal: batch.steps.length,
-        errorMessage: execRes.error,
-      });
+      recordFastPathDispatchMetrics(
+        {
+          status: 'cancelled',
+          paramValidationMs: batch.validationMs,
+          batchBuildMs: batch.batchBuildMs,
+          dispatchMs,
+          aiCallsSaved: 1,
+        },
+        input.ownerId
+      );
+      recordExecutionHistorySync(
+        {
+          skillId: route.skill.id,
+          skillName: route.skill.name,
+          goal: input.goal.slice(0, 300),
+          planSource: 'skill',
+          status: 'stopped',
+          aiCalls: 0,
+          intentMs: route.intentMs,
+          skillLookupMs: route.skillLookupMs,
+          aiPlanMs: 0,
+          compileMs: batch.batchBuildMs,
+          dispatchMs,
+          totalMs: Number((performance.now() - started).toFixed(2)),
+          recoveryAttempts: 0,
+          stepsCompleted: execRes.completed || 0,
+          stepsTotal: batch.steps.length,
+          errorMessage: execRes.error,
+        },
+        input.ownerId
+      );
       return {
         ok: false,
         handledByFastPath: true,
@@ -3414,12 +4122,15 @@ export async function executeLearnedSkillFastPath(
         },
         input.ownerId
       );
-      recordFastPathDispatchMetrics({
-        status: 'paused',
-        paramValidationMs: batch.validationMs,
-        batchBuildMs: batch.batchBuildMs,
-        dispatchMs,
-      });
+      recordFastPathDispatchMetrics(
+        {
+          status: 'paused',
+          paramValidationMs: batch.validationMs,
+          batchBuildMs: batch.batchBuildMs,
+          dispatchMs,
+        },
+        input.ownerId
+      );
       return {
         ok: false,
         handledByFastPath: true,
@@ -3435,30 +4146,36 @@ export async function executeLearnedSkillFastPath(
 
     if (!execRes.ok) {
       const failedTask = input.supervisor.failTask(task.id, input.ownerId, execRes.error || 'Skill execution failed.');
-      recordFastPathDispatchMetrics({
-        status: 'failed',
-        paramValidationMs: batch.validationMs,
-        batchBuildMs: batch.batchBuildMs,
-        dispatchMs,
-      });
-      recordExecutionHistorySync({
-        skillId: route.skill.id,
-        skillName: route.skill.name,
-        goal: input.goal.slice(0, 300),
-        planSource: 'skill',
-        status: 'failed',
-        aiCalls: 0,
-        intentMs: route.intentMs,
-        skillLookupMs: route.skillLookupMs,
-        aiPlanMs: 0,
-        compileMs: batch.batchBuildMs,
-        dispatchMs,
-        totalMs: Number((performance.now() - started).toFixed(2)),
-        recoveryAttempts: 0,
-        stepsCompleted: execRes.completed || 0,
-        stepsTotal: batch.steps.length,
-        errorMessage: execRes.error,
-      });
+      recordFastPathDispatchMetrics(
+        {
+          status: 'failed',
+          paramValidationMs: batch.validationMs,
+          batchBuildMs: batch.batchBuildMs,
+          dispatchMs,
+        },
+        input.ownerId
+      );
+      recordExecutionHistorySync(
+        {
+          skillId: route.skill.id,
+          skillName: route.skill.name,
+          goal: input.goal.slice(0, 300),
+          planSource: 'skill',
+          status: 'failed',
+          aiCalls: 0,
+          intentMs: route.intentMs,
+          skillLookupMs: route.skillLookupMs,
+          aiPlanMs: 0,
+          compileMs: batch.batchBuildMs,
+          dispatchMs,
+          totalMs: Number((performance.now() - started).toFixed(2)),
+          recoveryAttempts: 0,
+          stepsCompleted: execRes.completed || 0,
+          stepsTotal: batch.steps.length,
+          errorMessage: execRes.error,
+        },
+        input.ownerId
+      );
       return {
         ok: false,
         handledByFastPath: true,
@@ -3474,12 +4191,15 @@ export async function executeLearnedSkillFastPath(
 
     if (input.supervisor.getAbortSignal(task.id)?.aborted) {
       const cancelled = input.supervisor.getTask(task.id, input.ownerId);
-      recordFastPathDispatchMetrics({
-        status: 'cancelled',
-        paramValidationMs: batch.validationMs,
-        batchBuildMs: batch.batchBuildMs,
-        dispatchMs,
-      });
+      recordFastPathDispatchMetrics(
+        {
+          status: 'cancelled',
+          paramValidationMs: batch.validationMs,
+          batchBuildMs: batch.batchBuildMs,
+          dispatchMs,
+        },
+        input.ownerId
+      );
       return {
         ok: false,
         handledByFastPath: true,
@@ -3498,31 +4218,37 @@ export async function executeLearnedSkillFastPath(
       input.ownerId,
       `Completed learned skill "${route.skill.name}" (0 AI calls).`
     );
-    incrementSkillUseCountSync(route.skill.id);
-    recordFastPathDispatchMetrics({
-      status: 'completed',
-      paramValidationMs: batch.validationMs,
-      batchBuildMs: batch.batchBuildMs,
-      dispatchMs,
-      aiCallsSaved: 1,
-    });
-    recordExecutionHistorySync({
-      skillId: route.skill.id,
-      skillName: route.skill.name,
-      goal: input.goal.slice(0, 300),
-      planSource: 'skill',
-      status: 'completed',
-      aiCalls: 0,
-      intentMs: route.intentMs,
-      skillLookupMs: route.skillLookupMs,
-      aiPlanMs: 0,
-      compileMs: batch.batchBuildMs,
-      dispatchMs,
-      totalMs: Number((performance.now() - started).toFixed(2)),
-      recoveryAttempts: 0,
-      stepsCompleted: execRes.completed ?? batch.steps.length,
-      stepsTotal: batch.steps.length,
-    });
+    incrementSkillUseCountSync(route.skill.id, input.ownerId);
+    recordFastPathDispatchMetrics(
+      {
+        status: 'completed',
+        paramValidationMs: batch.validationMs,
+        batchBuildMs: batch.batchBuildMs,
+        dispatchMs,
+        aiCallsSaved: 1,
+      },
+      input.ownerId
+    );
+    recordExecutionHistorySync(
+      {
+        skillId: route.skill.id,
+        skillName: route.skill.name,
+        goal: input.goal.slice(0, 300),
+        planSource: 'skill',
+        status: 'completed',
+        aiCalls: 0,
+        intentMs: route.intentMs,
+        skillLookupMs: route.skillLookupMs,
+        aiPlanMs: 0,
+        compileMs: batch.batchBuildMs,
+        dispatchMs,
+        totalMs: Number((performance.now() - started).toFixed(2)),
+        recoveryAttempts: 0,
+        stepsCompleted: execRes.completed ?? batch.steps.length,
+        stepsTotal: batch.steps.length,
+      },
+      input.ownerId
+    );
     return {
       ok: true,
       handledByFastPath: true,
@@ -3537,12 +4263,15 @@ export async function executeLearnedSkillFastPath(
     baseTelemetry.dispatchMs = dispatchMs;
     const msg = err instanceof Error ? err.message : 'Unexpected skill execution error.';
     const failedTask = input.supervisor.failTask(task.id, input.ownerId, msg);
-    recordFastPathDispatchMetrics({
-      status: 'failed',
-      paramValidationMs: batch.validationMs,
-      batchBuildMs: batch.batchBuildMs,
-      dispatchMs,
-    });
+    recordFastPathDispatchMetrics(
+      {
+        status: 'failed',
+        paramValidationMs: batch.validationMs,
+        batchBuildMs: batch.batchBuildMs,
+        dispatchMs,
+      },
+      input.ownerId
+    );
     return {
       ok: false,
       handledByFastPath: true,

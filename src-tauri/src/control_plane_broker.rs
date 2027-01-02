@@ -392,7 +392,7 @@ impl Drop for WinHttpHandle {
 }
 
 #[cfg(windows)]
-fn send_winhttp_request(
+pub(crate) fn send_winhttp_request(
     origin: &ParsedApiOrigin,
     method: &str,
     full_path: &str,
@@ -547,7 +547,7 @@ fn send_winhttp_request(
 }
 
 #[cfg(not(windows))]
-fn send_winhttp_request(
+pub(crate) fn send_winhttp_request(
     _origin: &ParsedApiOrigin,
     _method: &str,
     _full_path: &str,

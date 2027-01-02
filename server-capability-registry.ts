@@ -20,7 +20,8 @@ export type CapabilityModule =
   | 'media-engine'
   | 'publishing-engine'
   | 'skills'
-  | 'workspace';
+  | 'workspace'
+  | 'admin';
 
 export type CapabilityRiskLevel = 'low' | 'medium' | 'high' | 'critical';
 

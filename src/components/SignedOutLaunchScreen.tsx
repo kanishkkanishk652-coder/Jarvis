@@ -1,10 +1,23 @@
+import { useState, type FormEvent } from 'react';
+import { MailCheck, RefreshCw, LogOut } from 'lucide-react';
 import { NeuralSphereCanvas } from './NeuralSphereCanvas';
 import { PWAInstallButton } from './PWAInstallButton';
+
+type AuthMode = 'signin' | 'signup' | 'reset';
 
 interface SignedOutLaunchScreenProps {
   onSignIn: () => void;
   onSignInRedirect?: () => void;
+  onEmailSignIn?: (email: string, password: string) => Promise<void>;
+  onEmailSignUp?: (email: string, password: string, displayName: string) => Promise<void>;
+  onPasswordReset?: (email: string) => Promise<string>;
   onContinueLocalDev?: () => void;
+  pendingVerificationEmail?: string | null;
+  verificationNotice?: string | null;
+  verificationBusy?: boolean;
+  onResendVerification?: () => Promise<void>;
+  onCheckVerification?: () => Promise<void>;
+  onSignOutPending?: () => Promise<void>;
   isSigningIn: boolean;
   notice: string | null;
   popupBlocked?: boolean;
@@ -13,14 +26,140 @@ interface SignedOutLaunchScreenProps {
 export function SignedOutLaunchScreen({
   onSignIn,
   onSignInRedirect,
+  onEmailSignIn,
+  onEmailSignUp,
+  onPasswordReset,
   onContinueLocalDev,
+  pendingVerificationEmail = null,
+  verificationNotice = null,
+  verificationBusy = false,
+  onResendVerification,
+  onCheckVerification,
+  onSignOutPending,
   isSigningIn,
   notice,
   popupBlocked = false,
 }: SignedOutLaunchScreenProps) {
+  const [mode, setMode] = useState<AuthMode>('signin');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
+
+  const handleModeChange = (nextMode: AuthMode) => {
+    setMode(nextMode);
+    setLocalError(null);
+    setResetMessage(null);
+  };
+
+  const handleEmailSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setResetMessage(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setLocalError('Enter a valid email address.');
+      return;
+    }
+
+    if (mode === 'reset') {
+      if (!onPasswordReset) return;
+      const msg = await onPasswordReset(trimmedEmail);
+      setResetMessage(msg);
+      return;
+    }
+
+    if (!password || password.length < 6) {
+      setLocalError('Password must be at least 6 characters.');
+      return;
+    }
+
+    if (mode === 'signup') {
+      if (password !== confirmPassword) {
+        setLocalError('Passwords do not match.');
+        return;
+      }
+      if (!onEmailSignUp) return;
+      await onEmailSignUp(trimmedEmail, password, displayName.trim());
+      return;
+    }
+
+    if (!onEmailSignIn) return;
+    await onEmailSignIn(trimmedEmail, password);
+  };
+
+  if (pendingVerificationEmail) {
+    return (
+      <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-6">
+        <div className="w-full max-w-lg rounded-xl bg-surface-container-lowest border border-outline-variant p-8 flex flex-col items-center text-center gap-5">
+          <div className="w-12 h-12 rounded-full bg-primary/15 border border-primary/40 flex items-center justify-center text-primary">
+            <MailCheck className="w-6 h-6" strokeWidth={1.75} aria-hidden="true" />
+          </div>
+          <div className="flex flex-col gap-2">
+            <h1 className="font-headline text-[24px] leading-[30px] font-semibold text-on-surface">
+              Verify your email to continue
+            </h1>
+            <p className="font-body text-[14px] leading-[21px] text-on-surface-variant">
+              We sent a verification link to{' '}
+              <span className="font-mono text-on-surface">{pendingVerificationEmail}</span>.
+              Open the link in your inbox, then return here to unlock your Jarvis workspace.
+            </p>
+          </div>
+
+          {(verificationNotice || notice) && (
+            <div
+              role="status"
+              className="w-full rounded-lg bg-surface-container-low border border-outline-variant px-4 py-2.5 text-on-surface font-body text-[13px]"
+            >
+              {verificationNotice || notice}
+            </div>
+          )}
+
+          <div className="w-full flex flex-col gap-2.5">
+            {onCheckVerification && (
+              <button
+                type="button"
+                disabled={verificationBusy}
+                onClick={() => void onCheckVerification()}
+                className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg bg-primary text-on-primary font-label text-[14px] font-semibold hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${verificationBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
+                {verificationBusy ? 'Checking status...' : "I've verified — continue"}
+              </button>
+            )}
+            {onResendVerification && (
+              <button
+                type="button"
+                disabled={verificationBusy}
+                onClick={() => void onResendVerification()}
+                className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg bg-surface-container-high border border-outline-variant text-on-surface font-label text-[13px] font-semibold hover:border-primary/60 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                Resend verification email
+              </button>
+            )}
+            {onSignOutPending && (
+              <button
+                type="button"
+                disabled={verificationBusy}
+                onClick={() => void onSignOutPending()}
+                className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg border border-error/40 text-error font-label text-[13px] font-medium hover:bg-error-container/30 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <LogOut className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                Sign out
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-6">
-      <div className="w-full max-w-xl rounded-xl bg-surface-container-lowest border border-outline-variant p-8 flex flex-col items-center text-center gap-6">
+      <div className="w-full max-w-xl rounded-xl bg-surface-container-lowest border border-outline-variant p-8 flex flex-col items-center text-center gap-5">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-full bg-surface-container-high border border-primary/40 flex items-center justify-center shrink-0">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -62,29 +201,29 @@ export function SignedOutLaunchScreen({
         />
 
         <div className="flex flex-col gap-2 max-w-md">
-          <h1 className="font-headline text-[28px] leading-[34px] font-semibold text-on-surface text-balance">
+          <h1 className="font-headline text-[26px] leading-[32px] font-semibold text-on-surface text-balance">
             Open your Neural Core workspace
           </h1>
-          <p className="font-body text-[15px] leading-[22px] text-on-surface-variant text-pretty">
-            Sign in with Google to connect your live Google Calendar schedule, unread Gmail inbox and replies, spoken Jarvis voice responses, and cross-device cloud sync.
+          <p className="font-body text-[14px] leading-[21px] text-on-surface-variant text-pretty">
+            Sign in with your own account for an isolated workspace, cloud sync, voice responses, and optional Google Calendar &amp; Gmail integration.
           </p>
         </div>
 
         <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-2 text-left">
           <div className="rounded-lg bg-surface-container-low border border-outline-variant p-3">
             <span className="font-label text-[13px] font-semibold text-primary block">
-              Google Calendar
+              Private Workspace
             </span>
             <span className="font-body text-[12px] text-on-surface-variant">
-              Live daily events &amp; meeting briefs
+              Isolated memory, tasks &amp; keys
             </span>
           </div>
           <div className="rounded-lg bg-surface-container-low border border-outline-variant p-3">
             <span className="font-label text-[13px] font-semibold text-secondary block">
-              Gmail &amp; Voice
+              Google Workspace
             </span>
             <span className="font-body text-[12px] text-on-surface-variant">
-              Inbox triage, replies &amp; spoken audio
+              Optional Calendar &amp; Gmail sync
             </span>
           </div>
           <div className="rounded-lg bg-surface-container-low border border-outline-variant p-3">
@@ -92,17 +231,17 @@ export function SignedOutLaunchScreen({
               Cloud Sync
             </span>
             <span className="font-body text-[12px] text-on-surface-variant">
-              Tasks, settings &amp; chat history
+              Web, Desktop &amp; Android parity
             </span>
           </div>
         </div>
 
-        {notice && (
+        {(localError || notice) && (
           <div
             role="alert"
             className="w-full rounded-lg bg-error-container/60 border border-error/40 px-4 py-2.5 text-on-error-container font-body text-[13px] flex flex-col items-center gap-2"
           >
-            <span>{notice}</span>
+            <span>{localError || notice}</span>
             {popupBlocked && onSignInRedirect && (
               <button
                 type="button"
@@ -116,11 +255,20 @@ export function SignedOutLaunchScreen({
           </div>
         )}
 
+        {resetMessage && (
+          <div
+            role="status"
+            className="w-full rounded-lg bg-secondary/15 border border-secondary/40 px-4 py-2.5 text-on-surface font-body text-[13px]"
+          >
+            {resetMessage}
+          </div>
+        )}
+
         <button
           type="button"
           disabled={isSigningIn}
           onClick={onSignIn}
-          className="inline-flex items-center justify-center gap-3 px-6 py-3 rounded-full bg-white text-[#1f1f1f] font-label text-[14px] font-semibold shadow-sm hover:bg-[#f5f5f5] active:bg-[#ebebeb] transition-colors duration-100 cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          className="w-full inline-flex items-center justify-center gap-3 px-6 py-2.5 rounded-full bg-white text-[#1f1f1f] font-label text-[14px] font-semibold shadow-sm hover:bg-[#f5f5f5] active:bg-[#ebebeb] transition-colors duration-100 cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         >
           <svg
             width="18"
@@ -146,15 +294,121 @@ export function SignedOutLaunchScreen({
               d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
             />
           </svg>
-          <span>{isSigningIn ? 'Connecting Google Workspace...' : 'Sign in with Google'}</span>
+          <span>{isSigningIn ? 'Connecting...' : 'Sign in with Google'}</span>
         </button>
+
+        {(onEmailSignIn || onEmailSignUp || onPasswordReset) && (
+          <div className="w-full flex flex-col gap-3 pt-1">
+            <div className="flex items-center gap-3 text-on-surface-variant">
+              <div className="h-px flex-1 bg-outline-variant" />
+              <span className="font-mono text-[11px] uppercase tracking-wider">or email</span>
+              <div className="h-px flex-1 bg-outline-variant" />
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-surface-container-low border border-outline-variant">
+              {([
+                { id: 'signin', label: 'Sign in' },
+                { id: 'signup', label: 'Create account' },
+                { id: 'reset', label: 'Reset password' },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => handleModeChange(tab.id)}
+                  className={`h-8 rounded-md font-label text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-60 ${
+                    mode === tab.id
+                      ? 'bg-surface-container-high text-on-surface border border-outline-variant'
+                      : 'text-on-surface-variant hover:text-on-surface border border-transparent'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={(e) => void handleEmailSubmit(e)} className="w-full flex flex-col gap-2.5 text-left">
+              {mode === 'signup' && (
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-[12px] text-on-surface-variant">Display name (optional)</span>
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    autoComplete="name"
+                    maxLength={80}
+                    placeholder="Alex Mercer"
+                    className="h-9 px-3 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface font-body text-[13px] focus:outline-none focus:border-primary"
+                  />
+                </label>
+              )}
+
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-[12px] text-on-surface-variant">Email address</span>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  className="h-9 px-3 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface font-body text-[13px] focus:outline-none focus:border-primary"
+                />
+              </label>
+
+              {mode !== 'reset' && (
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-[12px] text-on-surface-variant">Password</span>
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                    placeholder="At least 6 characters"
+                    className="h-9 px-3 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface font-body text-[13px] focus:outline-none focus:border-primary"
+                  />
+                </label>
+              )}
+
+              {mode === 'signup' && (
+                <label className="flex flex-col gap-1">
+                  <span className="font-label text-[12px] text-on-surface-variant">Confirm password</span>
+                  <input
+                    type="password"
+                    required
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Re-enter password"
+                    className="h-9 px-3 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface font-body text-[13px] focus:outline-none focus:border-primary"
+                  />
+                </label>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSigningIn}
+                className="mt-1 h-10 w-full rounded-lg bg-primary text-on-primary font-label text-[13px] font-semibold hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isSigningIn
+                  ? 'Please wait...'
+                  : mode === 'signin'
+                    ? 'Sign in with Email'
+                    : mode === 'signup'
+                      ? 'Create Account'
+                      : 'Send Password Reset Email'}
+              </button>
+            </form>
+          </div>
+        )}
 
         {onContinueLocalDev && (
           <button
             type="button"
             disabled={isSigningIn}
             onClick={onContinueLocalDev}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-surface-container-high text-on-surface border border-outline-variant font-label text-[13px] font-semibold hover:border-primary hover:text-primary transition-colors duration-100 cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2 rounded-full bg-surface-container-high text-on-surface border border-outline-variant font-label text-[13px] font-semibold hover:border-primary hover:text-primary transition-colors duration-100 cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           >
             Continue in Offline Local Mode
           </button>

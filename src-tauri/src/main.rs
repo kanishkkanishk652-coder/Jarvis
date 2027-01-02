@@ -37,7 +37,12 @@ fn main() {
             ipc::jarvis_desktop_control_plane_request,
             ipc::jarvis_desktop_system_diagnostics,
             ipc::jarvis_desktop_worker_start,
-            ipc::jarvis_desktop_worker_stop
+            ipc::jarvis_desktop_worker_stop,
+            ipc::jarvis_desktop_bridge_status,
+            ipc::jarvis_desktop_bridge_pair,
+            ipc::jarvis_desktop_bridge_unpair,
+            ipc::jarvis_desktop_bridge_rotate,
+            ipc::jarvis_desktop_bridge_execute
         ])
         .run(tauri::generate_context!())
         .expect("error while running J.A.R.V.I.S. desktop application");

@@ -402,18 +402,69 @@ export interface PerceptionStatusSnapshot {
   metrics: PerceptionMetricsSnapshot;
 }
 
+interface OwnerPerceptionBucket {
+  events: PerceptionEvent[];
+  syntheticUntilMs: number;
+  lastObservationSource: ObservationSourceChoice | PerceptionSource | 'none';
+  activeWindow?: string;
+  activeBrowserTab?: string;
+  lastObservationAtMs: number;
+  visualFallbackRequired: boolean;
+  userTakeoverPaused: boolean;
+  takeoverReason?: string;
+  pausedTaskId?: string;
+  recentWarning?: string;
+  eventsReceived: number;
+  eventsDeduped: number;
+  eventProcessMs: number[];
+  takeoverLatencyMs: number[];
+  cancelLatencyMs: number[];
+  fullScreenshots: number;
+  targetedScreenshots: number;
+  ocrCalls: number;
+  axTreeRefreshes: number;
+  aiVisionCalls: number;
+  takeoverDetections: number;
+}
+
+const MAX_PERCEPTION_OWNERS = 64;
+const MAX_OWNER_EVENT_BUFFER = 64;
+
+function createOwnerBucket(): OwnerPerceptionBucket {
+  return {
+    events: [],
+    syntheticUntilMs: 0,
+    lastObservationSource: 'none',
+    lastObservationAtMs: 0,
+    visualFallbackRequired: false,
+    userTakeoverPaused: false,
+    eventsReceived: 0,
+    eventsDeduped: 0,
+    eventProcessMs: [],
+    takeoverLatencyMs: [],
+    cancelLatencyMs: [],
+    fullScreenshots: 0,
+    targetedScreenshots: 0,
+    ocrCalls: 0,
+    axTreeRefreshes: 0,
+    aiVisionCalls: 0,
+    takeoverDetections: 0,
+  };
+}
+
 export class UnifiedPerceptionEngine {
   public readonly cache = new PerceptionStateCache();
   private emitter = new EventEmitter();
   private events: PerceptionEvent[] = [];
   private dedupMap = new Map<string, number>();
+  private ownerBuckets = new Map<string, OwnerPerceptionBucket>();
   private syntheticUntilMs = 0;
   private supervisor: TaskSupervisor | null = null;
   private monitoredTasks = new Map<string, MonitoredTaskContext>();
   private startedAtMs = Date.now();
-  private unsubscribeCdp: (() => void) | null = null;
+  private unsubscribeCdpByOwner = new Map<string, () => void>();
 
-  // Live UI status fields
+  // Legacy aggregate live UI status fields (used only when ownerId is omitted)
   private lastObservationSource: ObservationSourceChoice | PerceptionSource | 'none' = 'none';
   private activeWindow: string | undefined;
   private activeBrowserTab: string | undefined;
@@ -424,7 +475,7 @@ export class UnifiedPerceptionEngine {
   private pausedTaskId: string | undefined;
   private recentWarning: string | undefined;
 
-  // Metrics
+  // Aggregate metrics (platform-owner / direct unit tests only)
   private eventsReceived = 0;
   private eventsDeduped = 0;
   private eventProcessMs: number[] = [];
@@ -442,50 +493,124 @@ export class UnifiedPerceptionEngine {
     this.emitter.setMaxListeners(40);
   }
 
+  private getOwnerBucket(ownerId: string, create = false): OwnerPerceptionBucket | undefined {
+    const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!clean) return undefined;
+    const existing = this.ownerBuckets.get(clean);
+    if (existing) {
+      this.ownerBuckets.delete(clean);
+      this.ownerBuckets.set(clean, existing);
+      return existing;
+    }
+    if (!create) return undefined;
+    if (this.ownerBuckets.size >= MAX_PERCEPTION_OWNERS) {
+      const oldest = this.ownerBuckets.keys().next().value;
+      if (oldest) this.ownerBuckets.delete(oldest);
+    }
+    const bucket = createOwnerBucket();
+    this.ownerBuckets.set(clean, bucket);
+    return bucket;
+  }
+
   attachSupervisor(supervisor: TaskSupervisor): void {
     this.supervisor = supervisor;
   }
 
-  attachBrowserCdp(cdpManager: BrowserConnectionManager, defaultOwnerId = 'local-owner'): void {
-    if (this.unsubscribeCdp) {
-      this.unsubscribeCdp();
-      this.unsubscribeCdp = null;
+  attachBrowserCdp(cdpManager: BrowserConnectionManager, defaultOwnerId = 'local-owner'): () => void {
+    const cleanOwner = (defaultOwnerId || '').trim() || 'local-owner';
+    const prev = this.unsubscribeCdpByOwner.get(cleanOwner);
+    if (prev) {
+      prev();
+      this.unsubscribeCdpByOwner.delete(cleanOwner);
     }
-    this.unsubscribeCdp = cdpManager.onPerceptionEvent((ev: BrowserPerceptionEvent) => {
-      this.ingestBrowserEvent(ev, defaultOwnerId);
+    const unsub = cdpManager.onPerceptionEvent((ev: BrowserPerceptionEvent) => {
+      this.ingestBrowserEvent(ev, cleanOwner);
     });
+    const cleanup = () => {
+      unsub();
+      if (this.unsubscribeCdpByOwner.get(cleanOwner) === cleanup) {
+        this.unsubscribeCdpByOwner.delete(cleanOwner);
+      }
+    };
+    this.unsubscribeCdpByOwner.set(cleanOwner, cleanup);
+    return cleanup;
   }
 
   setUiaRegistrationOverheadMs(ms: number): void {
     this.uiaEventRegistrationMs = Number(Math.max(0, ms).toFixed(3));
   }
 
-  recordVisualCounters(delta: {
-    fullScreenshots?: number;
-    targetedScreenshots?: number;
-    ocrCalls?: number;
-    axTreeRefreshes?: number;
-    aiVisionCalls?: number;
-  }): void {
+  recordVisualCounters(
+    delta: {
+      fullScreenshots?: number;
+      targetedScreenshots?: number;
+      ocrCalls?: number;
+      axTreeRefreshes?: number;
+      aiVisionCalls?: number;
+    },
+    ownerId?: string
+  ): void {
     if (delta.fullScreenshots) this.fullScreenshots += delta.fullScreenshots;
     if (delta.targetedScreenshots) this.targetedScreenshots += delta.targetedScreenshots;
     if (delta.ocrCalls) this.ocrCalls += delta.ocrCalls;
     if (delta.axTreeRefreshes) this.axTreeRefreshes += delta.axTreeRefreshes;
     if (delta.aiVisionCalls) this.aiVisionCalls += delta.aiVisionCalls;
+
+    if (ownerId) {
+      const bucket = this.getOwnerBucket(ownerId, true);
+      if (bucket) {
+        if (delta.fullScreenshots) bucket.fullScreenshots += delta.fullScreenshots;
+        if (delta.targetedScreenshots) bucket.targetedScreenshots += delta.targetedScreenshots;
+        if (delta.ocrCalls) bucket.ocrCalls += delta.ocrCalls;
+        if (delta.axTreeRefreshes) bucket.axTreeRefreshes += delta.axTreeRefreshes;
+        if (delta.aiVisionCalls) bucket.aiVisionCalls += delta.aiVisionCalls;
+      }
+    }
+  }
+
+  purgeOwnerPerceptionState(ownerId: string): void {
+    const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!clean.startsWith('fb:') || clean.length <= 3) return;
+    const unsub = this.unsubscribeCdpByOwner.get(clean);
+    if (unsub) {
+      try {
+        unsub();
+      } catch {
+        // ignore
+      }
+      this.unsubscribeCdpByOwner.delete(clean);
+    }
+    this.ownerBuckets.delete(clean);
+    for (const [taskId, ctx] of Array.from(this.monitoredTasks.entries())) {
+      if (ctx.ownerId === clean) {
+        this.monitoredTasks.delete(taskId);
+      }
+    }
   }
 
   /**
    * Mark a short attribution suppression window when Jarvis itself injects input
    * so synthetic actions are never misclassified as human takeover.
    */
-  markSyntheticInput(durationMs = 450): void {
+  markSyntheticInput(durationMs = 450, ownerId?: string): void {
     const until = Date.now() + Math.max(50, Math.min(5000, durationMs));
+    if (ownerId) {
+      const bucket = this.getOwnerBucket(ownerId, true);
+      if (bucket && until > bucket.syntheticUntilMs) {
+        bucket.syntheticUntilMs = until;
+      }
+      return;
+    }
     if (until > this.syntheticUntilMs) {
       this.syntheticUntilMs = until;
     }
   }
 
-  isSyntheticInputActive(): boolean {
+  isSyntheticInputActive(ownerId?: string): boolean {
+    if (ownerId) {
+      const bucket = this.getOwnerBucket(ownerId, false);
+      return Boolean(bucket && Date.now() <= bucket.syntheticUntilMs);
+    }
     return Date.now() <= this.syntheticUntilMs;
   }
 
@@ -501,9 +626,26 @@ export class UnifiedPerceptionEngine {
     return () => this.emitter.off('event', listener);
   }
 
+  onEventForOwner(ownerId: string, listener: (ev: PerceptionEvent) => void): () => void {
+    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!cleanOwner) return () => undefined;
+    const wrapped = (ev: PerceptionEvent) => {
+      if (ev.ownerId === cleanOwner) listener(ev);
+    };
+    this.emitter.on('event', wrapped);
+    return () => this.emitter.off('event', wrapped);
+  }
+
   getRecentEvents(limit = 40, ownerId?: string): PerceptionEvent[] {
-    const filtered = ownerId ? this.events.filter((e) => e.ownerId === ownerId) : this.events;
-    return filtered.slice(0, Math.max(1, Math.min(100, limit)));
+    const capped = Math.max(1, Math.min(100, limit));
+    if (ownerId !== undefined) {
+      const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+      if (!clean) return [];
+      const bucket = this.getOwnerBucket(clean, false);
+      if (!bucket) return [];
+      return bucket.events.slice(0, capped);
+    }
+    return this.events.slice(0, capped);
   }
 
   ingestBrowserEvent(ev: BrowserPerceptionEvent, ownerId = 'local-owner'): PerceptionEvent | null {
@@ -520,16 +662,21 @@ export class UnifiedPerceptionEngine {
     };
     const normType = map[ev.type];
     if (!normType) return null;
+    const cleanOwner = (ownerId || '').trim() || 'local-owner';
+    const bucket = this.getOwnerBucket(cleanOwner, true)!;
     if (ev.title || ev.url) {
-      this.activeBrowserTab = redactPerceptionText(ev.title || ev.url, 140);
+      const tabLabel = redactPerceptionText(ev.title || ev.url, 140);
+      this.activeBrowserTab = tabLabel;
+      bucket.activeBrowserTab = tabLabel;
     }
     if (ev.type === 'navigation_completed' || ev.type === 'page_loaded') {
       this.axTreeRefreshes += 1;
+      bucket.axTreeRefreshes += 1;
     }
     return this.emitNormalized({
       source: 'browser_cdp',
       type: normType,
-      ownerId,
+      ownerId: cleanOwner,
       appContext: 'browser',
       windowOrTabId: ev.tabId,
       target: ev.selector || ev.url || ev.title || ev.message,
@@ -592,6 +739,9 @@ export class UnifiedPerceptionEngine {
   }): PerceptionEvent | null {
     const t0 = performance.now();
     const now = input.timestamp ?? Date.now();
+    const cleanOwner = typeof input.ownerId === 'string' ? input.ownerId.trim() : '';
+    if (!cleanOwner) return null;
+    const bucket = this.getOwnerBucket(cleanOwner, true)!;
     const safeTarget = redactPerceptionText(input.target, 140);
     const safeApp = redactPerceptionText(input.appContext, 80);
     const sensitive = Boolean(
@@ -599,10 +749,11 @@ export class UnifiedPerceptionEngine {
     );
 
     // Duplicate event suppression (bounded window)
-    const dedupKey = `${input.ownerId}|${input.source}|${input.type}|${input.windowOrTabId || ''}|${safeTarget || ''}`;
+    const dedupKey = `${cleanOwner}|${input.source}|${input.type}|${input.windowOrTabId || ''}|${safeTarget || ''}`;
     const lastSeen = this.dedupMap.get(dedupKey);
     if (lastSeen && now - lastSeen < DEDUP_WINDOW_MS) {
       this.eventsDeduped += 1;
+      bucket.eventsDeduped += 1;
       return null;
     }
     this.dedupMap.set(dedupKey, now);
@@ -611,19 +762,27 @@ export class UnifiedPerceptionEngine {
       if (oldest) this.dedupMap.delete(oldest);
     }
 
+    // Check owner-specific synthetic flag first; legacy unscoped flag only if owner has no separate setting
+    const ownerSynthetic = Date.now() <= bucket.syntheticUntilMs;
+    const legacyGlobalSynthetic = Date.now() <= this.syntheticUntilMs;
+    const isSynthetic = Boolean(
+      input.synthetic ||
+        (input.type === 'user_input_detected' && (ownerSynthetic || legacyGlobalSynthetic))
+    );
+
     const ev: PerceptionEvent = {
       id: `per-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
       timestamp: now,
       source: input.source,
       type: input.type,
       category: categoryForType(input.type),
-      ownerId: input.ownerId,
+      ownerId: cleanOwner,
       appContext: safeApp,
       windowOrTabId: input.windowOrTabId?.slice(0, 120),
       target: sensitive ? '[SENSITIVE_WINDOW]' : safeTarget,
       confidence: Math.max(0, Math.min(1, Number(input.confidence ?? 0.9))),
       taskId: input.taskId,
-      synthetic: Boolean(input.synthetic || (input.type === 'user_input_detected' && this.isSyntheticInputActive())),
+      synthetic: isSynthetic,
       sensitiveWindow: sensitive,
       metadata: sensitive ? undefined : sanitizeMetadata(input.metadata),
     };
@@ -632,24 +791,36 @@ export class UnifiedPerceptionEngine {
     this.lastObservationSource = ev.source;
     this.lastObservationAtMs = ev.timestamp;
 
+    bucket.eventsReceived += 1;
+    bucket.lastObservationSource = ev.source;
+    bucket.lastObservationAtMs = ev.timestamp;
+
     this.events.unshift(ev);
     if (this.events.length > MAX_EVENT_BUFFER) this.events.length = MAX_EVENT_BUFFER;
 
+    bucket.events.unshift(ev);
+    if (bucket.events.length > MAX_OWNER_EVENT_BUFFER) bucket.events.length = MAX_OWNER_EVENT_BUFFER;
+
     // Event-driven cache maintenance (targeted invalidation only)
-    this.applyCacheEffects(ev);
+    this.applyCacheEffects(ev, bucket);
 
     // Continuous task monitoring & human takeover handling
-    this.applyTaskMonitoring(ev);
+    this.applyTaskMonitoring(ev, bucket);
 
-    pushSample(this.eventProcessMs, performance.now() - t0);
+    const elapsed = performance.now() - t0;
+    pushSample(this.eventProcessMs, elapsed);
+    pushSample(bucket.eventProcessMs, elapsed);
     this.emitter.emit('event', ev);
     return ev;
   }
 
-  private applyCacheEffects(ev: PerceptionEvent): void {
+  private applyCacheEffects(ev: PerceptionEvent, bucket: OwnerPerceptionBucket): void {
     const scope: 'window' | 'tab' = ev.source === 'browser_cdp' ? 'tab' : 'window';
     if (ev.type === 'window_focused' || ev.type === 'window_title_changed' || ev.type === 'active_app_changed') {
-      if (ev.target && !ev.sensitiveWindow) this.activeWindow = ev.target;
+      if (ev.target && !ev.sensitiveWindow) {
+        this.activeWindow = ev.target;
+        bucket.activeWindow = ev.target;
+      }
       if (ev.windowOrTabId) {
         this.cache.put({
           ownerId: ev.ownerId,
@@ -697,11 +868,12 @@ export class UnifiedPerceptionEngine {
 
     if (ev.type === 'browser_target_disconnected') {
       this.cache.invalidate(ev.ownerId, 'tab');
+      bucket.activeBrowserTab = undefined;
       this.activeBrowserTab = undefined;
     }
   }
 
-  private applyTaskMonitoring(ev: PerceptionEvent): void {
+  private applyTaskMonitoring(ev: PerceptionEvent, bucket: OwnerPerceptionBucket): void {
     // 1. Human takeover detection (ignore synthetic input emitted by Jarvis!)
     if (ev.type === 'user_input_detected' && !ev.synthetic) {
       const t0 = performance.now();
@@ -714,11 +886,18 @@ export class UnifiedPerceptionEngine {
             'Paused: user input detected (human takeover).'
           );
           if (paused.ok) {
+            const elapsed = performance.now() - t0;
             this.userTakeoverPaused = true;
             this.takeoverReason = 'External user input detected — yielding control.';
             this.pausedTaskId = ctx.taskId;
             this.takeoverDetections += 1;
-            pushSample(this.takeoverLatencyMs, performance.now() - t0);
+            pushSample(this.takeoverLatencyMs, elapsed);
+
+            bucket.userTakeoverPaused = true;
+            bucket.takeoverReason = 'External user input detected — yielding control.';
+            bucket.pausedTaskId = ctx.taskId;
+            bucket.takeoverDetections += 1;
+            pushSample(bucket.takeoverLatencyMs, elapsed);
           }
         }
       }
@@ -732,7 +911,9 @@ export class UnifiedPerceptionEngine {
       ev.type === 'window_closed' ||
       ev.type === 'uia_element_disappeared'
     ) {
-      this.recentWarning = `${ev.type}: ${ev.target || ev.windowOrTabId || ev.source}`;
+      const warning = `${ev.type}: ${ev.target || ev.windowOrTabId || ev.source}`;
+      this.recentWarning = warning;
+      bucket.recentWarning = warning;
       for (const ctx of this.monitoredTasks.values()) {
         if (ctx.ownerId !== ev.ownerId || !this.supervisor) continue;
         if (ev.type === 'browser_target_disconnected' && ctx.expectedTabId) {
@@ -743,18 +924,48 @@ export class UnifiedPerceptionEngine {
             { stage: `Attention: dialog appeared (${ev.target || 'popup'})` },
             ctx.ownerId
           );
-        } else if (ev.type === 'window_closed' && ctx.expectedWindowContains && ev.target?.toLowerCase().includes(ctx.expectedWindowContains.toLowerCase())) {
+        } else if (
+          ev.type === 'window_closed' &&
+          ctx.expectedWindowContains &&
+          ev.target?.toLowerCase().includes(ctx.expectedWindowContains.toLowerCase())
+        ) {
           this.supervisor.pauseTask(ctx.taskId, ctx.ownerId, `Paused: target window closed (${ev.target}).`);
         }
       }
     }
   }
 
-  clearTakeoverState(taskId?: string): void {
+  clearTakeoverState(taskId?: string, ownerId?: string): void {
+    if (ownerId !== undefined) {
+      const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+      if (!clean) return;
+      const bucket = this.getOwnerBucket(clean, false);
+      if (!bucket) return;
+      if (!taskId || bucket.pausedTaskId === taskId) {
+        const clearedTaskId = bucket.pausedTaskId;
+        bucket.userTakeoverPaused = false;
+        bucket.takeoverReason = undefined;
+        bucket.pausedTaskId = undefined;
+        if (clearedTaskId && this.pausedTaskId === clearedTaskId) {
+          this.userTakeoverPaused = false;
+          this.takeoverReason = undefined;
+          this.pausedTaskId = undefined;
+        }
+      }
+      return;
+    }
+
     if (!taskId || this.pausedTaskId === taskId) {
       this.userTakeoverPaused = false;
       this.takeoverReason = undefined;
       this.pausedTaskId = undefined;
+      for (const bucket of this.ownerBuckets.values()) {
+        if (!taskId || bucket.pausedTaskId === taskId) {
+          bucket.userTakeoverPaused = false;
+          bucket.takeoverReason = undefined;
+          bucket.pausedTaskId = undefined;
+        }
+      }
     }
   }
 
@@ -765,6 +976,7 @@ export class UnifiedPerceptionEngine {
   decideObservationStrategy(req: ObservationDecisionRequest): ObservationDecision {
     const t0 = performance.now();
     const maxAge = req.maxEventAgeMs ?? 2000;
+    const bucket = this.getOwnerBucket(req.ownerId, true);
     const finish = (
       source: ObservationSourceChoice,
       requiresScreenshot: boolean,
@@ -779,6 +991,15 @@ export class UnifiedPerceptionEngine {
       if (screenshotKind === 'targeted') this.targetedScreenshots += 1;
       if (screenshotKind === 'full') this.fullScreenshots += 1;
       if (requiresAiVision) this.aiVisionCalls += 1;
+
+      if (bucket) {
+        bucket.lastObservationSource = source;
+        bucket.visualFallbackRequired = requiresScreenshot || requiresAiVision;
+        if (screenshotKind === 'targeted') bucket.targetedScreenshots += 1;
+        if (screenshotKind === 'full') bucket.fullScreenshots += 1;
+        if (requiresAiVision) bucket.aiVisionCalls += 1;
+      }
+
       return {
         source,
         requiresScreenshot,
@@ -819,8 +1040,9 @@ export class UnifiedPerceptionEngine {
       );
     }
 
-    // 1. Check recent structured event confirming current state
-    const recent = this.events.find(
+    // 1. Check recent structured event confirming current state (scoped strictly to req.ownerId)
+    const ownerEvents = bucket?.events ?? [];
+    const recent = ownerEvents.find(
       (e) =>
         e.ownerId === req.ownerId &&
         Date.now() - e.timestamp <= maxAge &&
@@ -866,6 +1088,7 @@ export class UnifiedPerceptionEngine {
     // 3. Browser CDP accessibility tree
     if (req.isBrowserTask && req.cdpConnected && !req.needsVisualLayout) {
       this.axTreeRefreshes += 1;
+      if (bucket) bucket.axTreeRefreshes += 1;
       return finish(
         'browser_ax_tree',
         false,
@@ -917,6 +1140,7 @@ export class UnifiedPerceptionEngine {
     const t0 = performance.now();
     const timeoutMs = Math.max(100, Math.min(30000, opts.timeoutMs ?? 5000));
     const typeSet = new Set(opts.types);
+    const bucket = this.getOwnerBucket(opts.ownerId, false);
 
     const matches = (ev: PerceptionEvent): boolean => {
       if (ev.ownerId !== opts.ownerId) return false;
@@ -933,8 +1157,9 @@ export class UnifiedPerceptionEngine {
       return { ok: false, cancelled: true, elapsedMs: Number((performance.now() - t0).toFixed(2)) };
     }
 
-    // Immediate hit check in recent event buffer (last 1s)
-    const recent = this.events.find((e) => Date.now() - e.timestamp <= 1000 && matches(e));
+    // Immediate hit check in owner-scoped recent event buffer (last 1s)
+    const searchBuf = bucket?.events ?? [];
+    const recent = searchBuf.find((e) => Date.now() - e.timestamp <= 1000 && matches(e));
     if (recent) {
       return { ok: true, event: recent, elapsedMs: Number((performance.now() - t0).toFixed(2)) };
     }
@@ -959,7 +1184,9 @@ export class UnifiedPerceptionEngine {
       };
 
       const onAbort = () => {
-        pushSample(this.cancelLatencyMs, performance.now() - t0);
+        const elapsed = performance.now() - t0;
+        pushSample(this.cancelLatencyMs, elapsed);
+        if (bucket) pushSample(bucket.cancelLatencyMs, elapsed);
         done({ ok: false, cancelled: true });
       };
       opts.abortSignal?.addEventListener('abort', onAbort, { once: true });
@@ -985,8 +1212,65 @@ export class UnifiedPerceptionEngine {
     });
   }
 
-  getMetrics(): PerceptionMetricsSnapshot {
+  getMetrics(ownerId?: string): PerceptionMetricsSnapshot {
     const uptimeSec = Math.max(0.001, (Date.now() - this.startedAtMs) / 1000);
+    if (ownerId !== undefined) {
+      const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+      const bucket = clean ? this.getOwnerBucket(clean, false) : undefined;
+      if (!bucket) {
+        return {
+          eventsReceived: 0,
+          eventsDeduped: 0,
+          eventsPerSecond: 0,
+          eventProcessP50Ms: 0,
+          eventProcessP95Ms: 0,
+          cacheEntries: 0,
+          cacheHits: 0,
+          cacheMisses: 0,
+          cacheHitRate: 0,
+          cacheInvalidations: 0,
+          cacheInvalidateP50Ms: 0,
+          cacheInvalidateP95Ms: 0,
+          fullScreenshots: 0,
+          targetedScreenshots: 0,
+          ocrCalls: 0,
+          axTreeRefreshes: 0,
+          aiVisionCalls: 0,
+          takeoverDetections: 0,
+          takeoverLatencyP50Ms: 0,
+          takeoverLatencyP95Ms: 0,
+          cancelLatencyP50Ms: 0,
+          cancelLatencyP95Ms: 0,
+          uiaEventRegistrationMs: 0,
+        };
+      }
+      return {
+        eventsReceived: bucket.eventsReceived,
+        eventsDeduped: bucket.eventsDeduped,
+        eventsPerSecond: Number((bucket.eventsReceived / uptimeSec).toFixed(3)),
+        eventProcessP50Ms: pct(bucket.eventProcessMs, 50),
+        eventProcessP95Ms: pct(bucket.eventProcessMs, 95),
+        cacheEntries: 0,
+        cacheHits: 0,
+        cacheMisses: 0,
+        cacheHitRate: 0,
+        cacheInvalidations: 0,
+        cacheInvalidateP50Ms: 0,
+        cacheInvalidateP95Ms: 0,
+        fullScreenshots: bucket.fullScreenshots,
+        targetedScreenshots: bucket.targetedScreenshots,
+        ocrCalls: bucket.ocrCalls,
+        axTreeRefreshes: bucket.axTreeRefreshes,
+        aiVisionCalls: bucket.aiVisionCalls,
+        takeoverDetections: bucket.takeoverDetections,
+        takeoverLatencyP50Ms: pct(bucket.takeoverLatencyMs, 50),
+        takeoverLatencyP95Ms: pct(bucket.takeoverLatencyMs, 95),
+        cancelLatencyP50Ms: pct(bucket.cancelLatencyMs, 50),
+        cancelLatencyP95Ms: pct(bucket.cancelLatencyMs, 95),
+        uiaEventRegistrationMs: this.uiaEventRegistrationMs,
+      };
+    }
+
     const cacheStats = this.cache.stats();
     return {
       eventsReceived: this.eventsReceived,
@@ -1015,7 +1299,46 @@ export class UnifiedPerceptionEngine {
     };
   }
 
-  getStatus(): PerceptionStatusSnapshot {
+  getStatus(ownerId?: string): PerceptionStatusSnapshot {
+    if (ownerId !== undefined) {
+      const clean = typeof ownerId === 'string' ? ownerId.trim() : '';
+      const bucket = clean ? this.getOwnerBucket(clean, false) : undefined;
+      const ownerMonitoredCount = clean
+        ? Array.from(this.monitoredTasks.values()).filter((t) => t.ownerId === clean).length
+        : 0;
+      if (!bucket) {
+        return {
+          streamState: ownerMonitoredCount > 0 ? 'active' : 'idle',
+          lastObservationSource: 'none',
+          lastObservationAtMs: 0,
+          taskObservationState: ownerMonitoredCount > 0 ? 'monitoring' : 'idle',
+          visualFallbackRequired: false,
+          userTakeoverPaused: false,
+          metrics: this.getMetrics(clean),
+        };
+      }
+      return {
+        streamState: bucket.eventsReceived > 0 || ownerMonitoredCount > 0 ? 'active' : 'idle',
+        lastObservationSource: bucket.lastObservationSource,
+        activeWindow: bucket.activeWindow,
+        activeBrowserTab: bucket.activeBrowserTab,
+        lastObservationAtMs: bucket.lastObservationAtMs,
+        taskObservationState: bucket.userTakeoverPaused
+          ? 'paused_takeover'
+          : bucket.recentWarning
+            ? 'warning'
+            : ownerMonitoredCount > 0
+              ? 'monitoring'
+              : 'idle',
+        visualFallbackRequired: bucket.visualFallbackRequired,
+        userTakeoverPaused: bucket.userTakeoverPaused,
+        takeoverReason: bucket.takeoverReason,
+        pausedTaskId: bucket.pausedTaskId,
+        recentWarning: bucket.recentWarning,
+        metrics: this.getMetrics(clean),
+      };
+    }
+
     return {
       streamState: this.eventsReceived > 0 || this.monitoredTasks.size > 0 ? 'active' : 'idle',
       lastObservationSource: this.lastObservationSource,
@@ -1040,3 +1363,4 @@ export class UnifiedPerceptionEngine {
 }
 
 export const sharedPerceptionEngine = new UnifiedPerceptionEngine();
+

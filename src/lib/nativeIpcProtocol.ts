@@ -38,6 +38,11 @@ export const ALLOWED_IPC_COMMANDS = new Set<string>([
   'vault_delete',
   'control_plane_request',
   'shutdown',
+  'bridge_status',
+  'bridge_pair',
+  'bridge_unpair',
+  'bridge_rotate',
+  'bridge_execute',
 ]);
 
 export const ALLOWED_BATCH_ACTIONS = new Set<string>([

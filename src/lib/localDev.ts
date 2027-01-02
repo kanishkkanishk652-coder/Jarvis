@@ -15,6 +15,8 @@ export interface AppUser {
   uid: string;
   displayName: string | null;
   email: string | null;
+  emailVerified?: boolean;
+  providerIds?: string[];
   isLocalDev?: boolean;
 }
 

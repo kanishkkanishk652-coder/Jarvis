@@ -36,10 +36,13 @@ import {
 import { UnifiedPerceptionEngine } from '../server-perception-engine.ts';
 import { TaskSupervisor } from '../server-task-supervisor.ts';
 import {
+  compileSkillMetadata,
+  deleteSkillSync,
   ensureHandsRegistryReady,
   getHandsSqliteDb,
   listSkillsSync,
   routeIntent,
+  upsertSkillSync,
 } from '../server-hands-engine.ts';
 import { BrowserConnectionManager } from '../server-browser-cdp.ts';
 
@@ -364,8 +367,21 @@ async function main() {
 
   // 16. Existing SQLite skill execution compatibility
   await check('16. Existing SQLite skill registry remains intact and routable', () => {
-    assert.ok(listSkillsSync().length >= 4);
-    assert.equal(routeIntent('no_such_stage6_skill_probe_999').skill, undefined);
+    const testOwner = 'fb:test_stage6_owner';
+    const probe = compileSkillMetadata({
+      id: 'stage6-probe-skill',
+      name: 'Stage 6 Probe Skill',
+      triggers: ['run stage 6 probe'],
+      steps: [{ mode: 'system', action: 'open_application', app: 'notepad', targetLabel: 'Notepad' }],
+      source: 'manual',
+    }).skill;
+    try {
+      upsertSkillSync(probe, false, testOwner);
+      assert.ok(listSkillsSync(undefined, testOwner).some((s) => s.id === probe.id));
+      assert.equal(routeIntent('no_such_stage6_skill_probe_999', undefined, { ownerId: testOwner }).skill, undefined);
+    } finally {
+      deleteSkillSync(probe.id, testOwner);
+    }
   });
 
   // 17. Rust / Tauri config contract parity & Stage 6.1 security verification

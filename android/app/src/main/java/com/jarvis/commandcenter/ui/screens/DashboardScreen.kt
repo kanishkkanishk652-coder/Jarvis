@@ -70,6 +70,12 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = JarvisColors.SecondaryTeal
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Session requests: ${state.intelligence.totalRequests} · Est. tokens saved: ${state.intelligence.estimatedTokensSaved}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = JarvisColors.TextMuted
+                    )
                     if (!state.overviewError.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(

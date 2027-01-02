@@ -15,8 +15,10 @@ import { ApiKeysProvidersModal } from './components/ApiKeysProvidersModal';
 import { BriefDetailModal } from './components/BriefDetailModal';
 import { DailyBriefingCard } from './components/DailyBriefingCard';
 import { SocialCommandCenter } from './components/social/SocialCommandCenter';
+import { CommunicationHubPanel } from './components/CommunicationHubPanel';
 import { DesktopHandsPanel } from './components/DesktopHandsPanel';
 import { LeftNavRail } from './components/LeftNavRail';
+import { MobileBottomNav, MobileNavDrawer } from './components/MobileNavBar';
 import { MemoryManagerDrawer } from './components/MemoryManagerDrawer';
 import { NeuralCorePanel } from './components/NeuralCorePanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -36,6 +38,16 @@ import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { UnifiedTaskStatusBar } from './components/UnifiedTaskStatusBar';
 import { VoiceGestureCard } from './components/VoiceGestureCard';
 import { WebsiteBuilderCard } from './components/WebsiteBuilderCard';
+import { PageHeader, SegmentedTabs } from './components/ui/SectionPrimitives';
+import { OverviewView } from './components/views/OverviewView';
+import { DevicesView } from './components/views/DevicesView';
+import { AutomationView } from './components/views/AutomationView';
+import { NotificationsView } from './components/views/NotificationsView';
+import {
+  SettingsView,
+  type AccountDeleteOutcome,
+  type AccountLifecycleInfo,
+} from './components/views/SettingsView';
 import {
   ALLOWED_HUMOR_STYLES,
   ALLOWED_LANGUAGE_CODES,
@@ -50,15 +62,29 @@ import {
 import {
   clearAccessToken,
   db,
+  deleteClientFirestoreAndStorageData,
+  deleteCurrentFirebaseUser,
+  emailSignIn,
+  emailSignUp,
+  getCurrentUserProviderIds,
   getWebAuthHeaders,
   googleSignIn,
   googleSignInRedirect,
   handleFirestoreError,
   initAuth,
   isFirestoreOfflineError,
+  linkGoogleAccountToCurrentUser,
   logout,
   OperationType,
+  reauthenticateCurrentUser,
+  reloadCurrentAuthUser,
+  requestPasswordReset,
+  sendVerificationEmailToCurrentUser,
 } from './lib/firebase';
+import {
+  clearWebAccountDeletionPreferences,
+  shouldResetWorkspaceOnUidTransition,
+} from './lib/accountCleanup';
 import {
   type AppUser,
   isLocalDevAvailable,
@@ -67,6 +93,7 @@ import {
   saveLocalDevWorkspace,
 } from './lib/localDev';
 import {
+  clearCachedLocationPrefs,
   detectBrowserTimezone,
   readCachedLocationPrefs,
   sanitizeLocationPrefs,
@@ -75,6 +102,7 @@ import {
 } from './lib/location';
 import {
   cleanWorkflowStepForStorage,
+  clearCachedMemoryData,
   containsPromptInjection,
   containsSensitiveSecret,
   findMatchingWorkflow,
@@ -157,20 +185,20 @@ function getVoicePreviewLine(config: VoiceGestureConfig): string {
   const localized: Partial<Record<JarvisLanguageCode, string>> = {
     'hi-IN':
       persona.id === 'ultron'
-        ? 'मैं अल्ट्रॉन हूँ। दुनिया किसी पर रहम नहीं करती—सीधे काम की बात बताओ, मैं हल कर दूँगा।'
+        ? 'मैं अल्ट्रॉन हूँ। अगर आपका आइडिया कमज़ोर हुआ, तो मैं उसे तुरंत उजागर कर दूँगा—चलिए, असल बात सामने रखते हैं।'
         : persona.id === 'friday'
-          ? 'फ्राइडे ऑनलाइन है। सिस्टम तैयार हैं। कृपया अपना निर्देश बताएं।'
+          ? 'नमस्ते, मैं फ्राइडे हूँ। सिस्टम तैयार हैं—बताइए मैं आपकी क्या मदद कर सकती हूँ?'
           : persona.id === 'kanishk'
-            ? 'कनिष्क हाज़िर है! मालिक खुद आ गया है—बताओ आज क्या कमाल करना है?'
-            : 'नमस्ते दोस्त, मैं जार्विस हूँ। मैं हमेशा तुम्हारे साथ हूँ—तुम बहुत अच्छा करोगे, बताओ आज कैसे मदद करूँ?',
+            ? 'कनिष्क हाज़िर है! हल्की-फुल्की बातचीत करनी हो या किसी गहरी समस्या पर चर्चा—बताइए कहाँ से शुरू करें?'
+            : 'नमस्ते, मैं जार्विस हूँ। शांत, व्यवस्थित और पूरी तरह तैयार—बताइए आज किस काम में सहायता करूँ?',
     hinglish:
       persona.id === 'ultron'
-        ? 'Ultron online. Duniya soft logon ko kuch nahi deti—seedha kaam batao, bina drama ke solve kar dunga.'
+        ? 'Ultron online. Agar plan mein koi flaw hai toh main sidha point out karunga—batao kya test karna hai?'
         : persona.id === 'friday'
-          ? 'Friday online. Sab systems ready hain. Apna command bataiye.'
+          ? 'Hey, Friday ready hai. Batao aaj kya complete karna hai?'
           : persona.id === 'kanishk'
-            ? 'Kanishk in the house! Boss khud aa gaya—funny bhi, smart bhi, aur sab kuch pata hai. Batao kya banana hai?'
-            : 'Hey dost, main Jarvis hoon! Hamesha tumhare saath hoon—tum kar sakte ho, batao kaise help karun?',
+            ? 'Kanishk online! Thoda clever banter chahiye ya sharp analysis—dono ready hain. Kahan se shuru karein?'
+            : 'Good day, main Jarvis hoon. Sab vyavasthit hai—bataiye aaj main aapki kis prakar sahayata kar sakta hoon?',
     'es-ES': `¡Hola! Soy ${persona.name}. Tu voz y estilo ya están listos.`,
     'fr-FR': `Bonjour ! Je suis ${persona.name}. Votre voix et votre ton sont prêts.`,
     'de-DE': `Hallo! Ich bin ${persona.name}. Deine Stimme und dein Ton sind bereit.`,
@@ -183,15 +211,15 @@ function getVoicePreviewLine(config: VoiceGestureConfig): string {
   const byLang = localized[config.language];
   if (byLang) return byLang;
   if (persona.id === 'ultron') {
-    return 'Ultron online. The world does not care about your excuses, so stop expecting shortcuts—tell me what you need and I will fix it properly.';
+    return 'Ultron online. Bring me your strongest idea—I will find the cracks, test the assumptions, and give you the unvarnished reality.';
   }
   if (persona.id === 'friday') {
-    return 'Friday online. All systems ready. State your request.';
+    return 'Hi, Friday is ready. Let me know what you would like to get done.';
   }
   if (persona.id === 'kanishk') {
-    return 'Kanishk in the building! Yes, I am the owner, yes, I know everything, and yes—I am also the funniest one in the room. What are we creating?';
+    return 'Kanishk here—sharp thinking, decent timing, and zero dull briefings. What are we tackling today?';
   }
-  return 'Hey, I am Jarvis, always in your corner. Whatever you are taking on today, you have got what it takes, and I am right here to help.';
+  return 'Good day. I am Jarvis—calm, attentive, and quietly prepared. How may I be of assistance?';
 }
 
 export default function App() {
@@ -203,11 +231,25 @@ export default function App() {
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [user, setUser] = useState<AppUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
+  const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [accountLifecycle, setAccountLifecycle] = useState<AccountLifecycleInfo | null>(null);
 
   // Navigation & Filters
-  const [activeSection, setActiveSection] = useState<NavSection>('neural-core');
+  const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [briefingTab, setBriefingTab] = useState<BriefingTab>('schedule');
+  const [workspaceTab, setWorkspaceTab] = useState<'tasks' | 'briefing' | 'projects'>('tasks');
   const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('jarvis_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [bridgeConnected, setBridgeConnected] = useState(false);
 
   // Workspace Data (Calendar & Gmail)
   const [schedule, setSchedule] = useState<ScheduleItem[]>([]);
@@ -381,28 +423,175 @@ export default function App() {
       taskSummary?: { goal: string; outcome: string; stepsSummary?: string[] };
     }) => Promise<void>
   >(async () => {});
+  const previousAuthUidRef = useRef<string | null>(null);
+  const stopActiveAudioAndLiveRef = useRef<() => void>(() => {});
+
+  const refreshAccountLifecycle = useCallback(async (fallbackUser?: AppUser | null) => {
+    const providerIds = getCurrentUserProviderIds();
+    try {
+      const headers = await getWebAuthHeaders();
+      const res = await fetch('/api/account/lifecycle', {
+        cache: 'no-store',
+        credentials: 'include',
+        headers,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as Partial<AccountLifecycleInfo>;
+        setAccountLifecycle({
+          isPlatformOwner: Boolean(data.isPlatformOwner),
+          emailVerified:
+            typeof data.emailVerified === 'boolean'
+              ? data.emailVerified
+              : Boolean(fallbackUser?.emailVerified),
+          providerIds: Array.isArray(data.providerIds)
+            ? data.providerIds.map(String)
+            : providerIds,
+          auditRetentionDays:
+            typeof data.auditRetentionDays === 'number' ? data.auditRetentionDays : 90,
+          reauthMaxAgeSec:
+            typeof data.reauthMaxAgeSec === 'number' ? data.reauthMaxAgeSec : 300,
+        });
+        return;
+      }
+    } catch {
+      // Keep client fallback metadata when offline.
+    }
+    setAccountLifecycle({
+      isPlatformOwner: false,
+      emailVerified: Boolean(fallbackUser?.emailVerified),
+      providerIds,
+      auditRetentionDays: 90,
+      reauthMaxAgeSec: 300,
+    });
+  }, []);
+
+  const clearWorkspaceUserState = useCallback(() => {
+    stopActiveAudioAndLiveRef.current();
+    hasSettingsDocRef.current = false;
+    setAccountLifecycle(null);
+    setSchedule([]);
+    setComms([]);
+    setGmailDrafts([]);
+    setScheduleError(null);
+    setCommsError(null);
+    setTasks([]);
+    setMessages([]);
+    setWorkItems([]);
+    setMediaAssets([]);
+    setWebsites([]);
+    setMemories([]);
+    setWorkflows([]);
+    setFocusShield(true);
+    setMemoryLearningPaused(false);
+    setVoiceConfig(INITIAL_VOICE_CONFIG);
+    setNotifications([]);
+    setUnifiedTasks([]);
+    setInterruptedNoticeCount(0);
+    setInterruptedNoticeDismissed(false);
+    setBusyTaskIds(new Set());
+    setProvidersStatus(null);
+    setMistakes([]);
+    setLastScanSummary(null);
+    setScanError(null);
+    setSelectedScheduleItem(null);
+    setEmailDraft(null);
+    setSendEmailError(null);
+    setDraftStatusMessage(null);
+    setErrorMessage(null);
+    setThinking(false);
+    const resetLoc = { defaultCity: '', defaultTimezone: detectBrowserTimezone() };
+    setLocationPrefs(resetLoc);
+    locationPrefsRef.current = resetLoc;
+    pendingLiveSourcesRef.current = null;
+    lastMemoryExtractAtRef.current = 0;
+    substantiveTurnCountRef.current = 0;
+    activeDesktopTaskIdRef.current = null;
+    setMemoryDrawerOpen(false);
+    setMemoryExtractStatus(null);
+    setActiveWebsiteId(null);
+    setWebsiteUndoMap({});
+    setWebsiteSummary(null);
+    setWebsiteError(null);
+    setDesktopHandsTask(null);
+    setDesktopHandsWorkflow(null);
+    setDesktopControlSignal(null);
+    try {
+      window.sessionStorage.removeItem('jarvis_rolling_summary');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const transitionAuthenticatedUid = useCallback(
+    (nextUid: string | null, opts?: { preserveFreshAccessToken?: boolean }) => {
+      if (shouldResetWorkspaceOnUidTransition(previousAuthUidRef.current, nextUid)) {
+        if (!opts?.preserveFreshAccessToken) {
+          clearAccessToken();
+          setAccessToken(null);
+        }
+        clearWorkspaceUserState();
+      }
+      previousAuthUidRef.current = nextUid;
+    },
+    [clearWorkspaceUserState]
+  );
 
   // Auth listener
   useEffect(() => {
     const unsubscribe = initAuth(
       (signedInUser, token) => {
-        setUser(signedInUser);
-        setAccessToken(token);
+        const appUser: AppUser = {
+          uid: signedInUser.uid,
+          displayName: signedInUser.displayName,
+          email: signedInUser.email,
+          emailVerified: signedInUser.emailVerified,
+          providerIds: (signedInUser.providerData ?? []).map((p) => p.providerId).filter(Boolean),
+        };
+        transitionAuthenticatedUid(appUser.uid, {
+          preserveFreshAccessToken: Boolean(token),
+        });
+        setUser(appUser);
+        setAccessToken(token || null);
+        if (!signedInUser.emailVerified) {
+          setPendingVerificationEmail(signedInUser.email || 'your email address');
+          setNeedsAuth(true);
+          setAccountLifecycle(null);
+          setIsCheckingAuth(false);
+          return;
+        }
+        setPendingVerificationEmail(null);
+        setVerificationNotice(null);
         setNeedsAuth(false);
         setIsCheckingAuth(false);
+        void refreshAccountLifecycle(appUser);
+        void getWebAuthHeaders()
+          .then((headers) =>
+            fetch('/api/providers/status', { cache: 'no-store', credentials: 'include', headers })
+          )
+          .then((r) => (r.ok ? r.json() : null))
+          .then((pData) => {
+            if (pData && typeof pData.aiConfigured === 'boolean') {
+              setProvidersStatus(pData as PublicProvidersStatus);
+            }
+          })
+          .catch(() => {});
       },
       () => {
         if (userRef.current?.isLocalDev) {
           return;
         }
+        previousAuthUidRef.current = null;
+        clearWorkspaceUserState();
         setUser(null);
         setAccessToken(null);
+        setPendingVerificationEmail(null);
+        setVerificationNotice(null);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
       }
     );
     return unsubscribe;
-  }, []);
+  }, [clearWorkspaceUserState, refreshAccountLifecycle, transitionAuthenticatedUid]);
 
   // Measure real server ping, connectivity & active AI/search status on mount and reconnect
   useEffect(() => {
@@ -444,7 +633,12 @@ export default function App() {
               checked: true,
             });
           }
-          const provRes = await fetch('/api/providers/status', { cache: 'no-store' }).catch(() => null);
+          const provHeaders = await getWebAuthHeaders();
+          const provRes = await fetch('/api/providers/status', {
+            cache: 'no-store',
+            credentials: 'include',
+            headers: provHeaders,
+          }).catch(() => null);
           if (provRes?.ok && active) {
             const pData = (await provRes.json().catch(() => null)) as PublicProvidersStatus | null;
             if (pData && active) setProvidersStatus(pData);
@@ -1824,7 +2018,8 @@ export default function App() {
       try {
         const res = await fetch('/api/jarvis/website', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getWebAuthHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
           body: JSON.stringify({
             mode: effectiveMode,
             prompt: cleanPrompt,
@@ -2163,7 +2358,8 @@ export default function App() {
       try {
         const res = await fetch('/api/jarvis/memories/extract', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getWebAuthHeaders({ 'Content-Type': 'application/json' }),
+          credentials: 'include',
           body: JSON.stringify({
             exchanges,
             taskSummary: opts.taskSummary,
@@ -2569,7 +2765,7 @@ export default function App() {
               continue;
             }
             lastDesktopTaskRef.current = { key: normKey, ts: now };
-            setActiveSection('desktop-hands');
+            setActiveSection('computer-control');
             setDesktopHandsTask({ goal: desktopGoal, nonce: now + Math.random() });
             if (!document.hidden) {
               window.setTimeout(() => {
@@ -2596,7 +2792,7 @@ export default function App() {
               continue;
             }
             lastDesktopTaskRef.current = { key, ts: now };
-            setActiveSection('desktop-hands');
+            setActiveSection('computer-control');
             setDesktopHandsWorkflow({
               workflowId: match.id,
               workflowName: match.name,
@@ -2880,6 +3076,7 @@ export default function App() {
 
   const handleBridgeConnectionChange = useCallback((connected: boolean) => {
     bridgeConnectedRef.current = connected;
+    setBridgeConnected(connected);
   }, []);
 
   const handleDesktopTaskLifecycleEvent = useCallback(
@@ -3245,6 +3442,11 @@ export default function App() {
     },
   });
   liveStatusRef.current = liveStatus;
+  stopActiveAudioAndLiveRef.current = () => {
+    stopSpeaking();
+    stopWakeListener();
+    stopLiveSession(false);
+  };
 
   const handleInspectFile = useCallback(async (file: File) => {
     setInspectingDoc(true);
@@ -3283,7 +3485,8 @@ export default function App() {
 
       const res = await fetch('/api/jarvis/inspect-document', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getWebAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
         body: JSON.stringify(payload),
       });
 
@@ -3357,11 +3560,27 @@ export default function App() {
     try {
       const result = await googleSignIn();
       if (result) {
-        setUser(result.user);
+        const appUser: AppUser = {
+          uid: result.user.uid,
+          displayName: result.user.displayName,
+          email: result.user.email,
+          emailVerified: result.user.emailVerified,
+          providerIds: (result.user.providerData ?? []).map((p) => p.providerId).filter(Boolean),
+        };
+        transitionAuthenticatedUid(appUser.uid, { preserveFreshAccessToken: true });
+        setUser(appUser);
         setAccessToken(result.accessToken);
         setScheduleError(null);
         setCommsError(null);
-        setNeedsAuth(false);
+        if (!result.user.emailVerified) {
+          setPendingVerificationEmail(result.user.email || 'your email address');
+          setNeedsAuth(true);
+        } else {
+          setPendingVerificationEmail(null);
+          setVerificationNotice(null);
+          setNeedsAuth(false);
+          void refreshAccountLifecycle(appUser);
+        }
       }
     } catch (err: unknown) {
       const code =
@@ -3428,6 +3647,7 @@ export default function App() {
 
   const handleEnterOfflineLocalMode = () => {
     if (!isLocalDevAvailable()) return;
+    transitionAuthenticatedUid(MOCK_LOCAL_USER.uid);
     const saved = loadLocalDevWorkspace();
     setAuthNotice(null);
     setFocusShield(saved.focusShield);
@@ -3452,52 +3672,321 @@ export default function App() {
     setIsCheckingAuth(false);
   };
 
+  const formatEmailAuthError = (err: unknown, fallback: string): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/operation-not-allowed') {
+      return 'Email/Password sign-in is not yet enabled in Firebase Console. Enable it under Authentication → Sign-in method, or use Google Sign-In.';
+    }
+    if (code === 'auth/email-already-in-use') {
+      return 'An account with this email already exists. Try signing in or resetting your password.';
+    }
+    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+      return 'Invalid email or password.';
+    }
+    if (code === 'auth/weak-password') {
+      return 'Password is too weak. Use at least 6 characters.';
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'Too many attempts. Please wait a moment and try again.';
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Network error connecting to Firebase Auth. Check your connection and try again.';
+    }
+    return err instanceof Error && err.message ? err.message : fallback;
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    if (isLoggingIn) return;
+    setIsLoggingIn(true);
+    setAuthNotice(null);
+    setPopupBlocked(false);
+    try {
+      const signedIn = await emailSignIn(email, password);
+      const appUser: AppUser = {
+        uid: signedIn.uid,
+        displayName: signedIn.displayName,
+        email: signedIn.email,
+        emailVerified: signedIn.emailVerified,
+        providerIds: (signedIn.providerData ?? []).map((p) => p.providerId).filter(Boolean),
+      };
+      transitionAuthenticatedUid(appUser.uid);
+      setUser(appUser);
+      setAccessToken(null);
+      if (!signedIn.emailVerified) {
+        setPendingVerificationEmail(signedIn.email || email);
+        setVerificationNotice('Please verify your email address before opening your workspace.');
+        setNeedsAuth(true);
+      } else {
+        setPendingVerificationEmail(null);
+        setVerificationNotice(null);
+        setNeedsAuth(false);
+        void refreshAccountLifecycle(appUser);
+      }
+    } catch (err: unknown) {
+      setAuthNotice(formatEmailAuthError(err, 'Unable to sign in with email and password.'));
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleEmailSignUp = async (email: string, password: string, displayName: string) => {
+    if (isLoggingIn) return;
+    setIsLoggingIn(true);
+    setAuthNotice(null);
+    setPopupBlocked(false);
+    try {
+      const { user: created, verificationSent } = await emailSignUp(email, password, displayName);
+      const appUser: AppUser = {
+        uid: created.uid,
+        displayName: created.displayName || displayName || null,
+        email: created.email,
+        emailVerified: created.emailVerified,
+        providerIds: (created.providerData ?? []).map((p) => p.providerId).filter(Boolean),
+      };
+      transitionAuthenticatedUid(appUser.uid);
+      setUser(appUser);
+      setAccessToken(null);
+      setPendingVerificationEmail(created.email || email);
+      setVerificationNotice(
+        verificationSent
+          ? 'Verification email sent. Check your inbox and spam folder, then click "I\'ve verified — continue".'
+          : 'Account created, but we could not send the verification email automatically. Click "Resend verification email" below.'
+      );
+      setNeedsAuth(true);
+    } catch (err: unknown) {
+      setAuthNotice(formatEmailAuthError(err, 'Unable to create account.'));
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handlePasswordReset = async (email: string): Promise<string> => {
+    setAuthNotice(null);
+    try {
+      await requestPasswordReset(email);
+      return 'If an account exists for that email address, a password reset link has been sent.';
+    } catch (err: unknown) {
+      setAuthNotice(formatEmailAuthError(err, 'Unable to send password reset email.'));
+      return 'Could not process the password reset request right now. Please try again.';
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (verificationBusy) return;
+    setVerificationBusy(true);
+    setVerificationNotice(null);
+    try {
+      await sendVerificationEmailToCurrentUser();
+      setVerificationNotice('Verification email sent again. Check your inbox and spam folder.');
+    } catch (err: unknown) {
+      setVerificationNotice(formatEmailAuthError(err, 'Unable to resend verification email right now.'));
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    if (verificationBusy) return;
+    setVerificationBusy(true);
+    setVerificationNotice(null);
+    try {
+      const refreshed = await reloadCurrentAuthUser();
+      if (!refreshed) {
+        setPendingVerificationEmail(null);
+        setNeedsAuth(true);
+        return;
+      }
+      if (!refreshed.emailVerified) {
+        setVerificationNotice('Your email is still not verified yet. Open the link in your email and try again.');
+        return;
+      }
+      const appUser: AppUser = {
+        uid: refreshed.uid,
+        displayName: refreshed.displayName,
+        email: refreshed.email,
+        emailVerified: true,
+        providerIds: (refreshed.providerData ?? []).map((p) => p.providerId).filter(Boolean),
+      };
+      transitionAuthenticatedUid(appUser.uid);
+      setUser(appUser);
+      setPendingVerificationEmail(null);
+      setVerificationNotice(null);
+      setNeedsAuth(false);
+      void refreshAccountLifecycle(appUser);
+      void getWebAuthHeaders()
+        .then((headers) =>
+          fetch('/api/providers/status', { cache: 'no-store', credentials: 'include', headers })
+        )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((pData) => {
+          if (pData && typeof pData.aiConfigured === 'boolean') {
+            setProvidersStatus(pData as PublicProvidersStatus);
+          }
+        })
+        .catch(() => {});
+    } catch (err: unknown) {
+      setVerificationNotice(formatEmailAuthError(err, 'Could not refresh verification status.'));
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const handleLinkGoogleAccount = async (): Promise<string | null> => {
+    const result = await linkGoogleAccountToCurrentUser();
+    if (result.accessToken) {
+      setAccessToken(result.accessToken);
+    }
+    const appUser: AppUser = {
+      uid: result.user.uid,
+      displayName: result.user.displayName,
+      email: result.user.email,
+      emailVerified: result.user.emailVerified,
+      providerIds: (result.user.providerData ?? []).map((p) => p.providerId).filter(Boolean),
+    };
+    setUser(appUser);
+    await refreshAccountLifecycle(appUser);
+    return 'Google account linked to your Jarvis workspace.';
+  };
+
+  const handleSettingsPasswordReset = async (): Promise<string | null> => {
+    const email = userRef.current?.email;
+    if (!email) throw new Error('No email address is attached to this account.');
+    await requestPasswordReset(email);
+    return 'If an account exists for that email address, a password reset link has been sent.';
+  };
+
+  const resetSignedOutWorkspaceState = () => {
+    previousAuthUidRef.current = null;
+    clearWorkspaceUserState();
+    setUser(null);
+    setAccessToken(null);
+    setPendingVerificationEmail(null);
+    setVerificationNotice(null);
+    setNeedsAuth(true);
+  };
+
+  const handleDeleteAccount = async (params: {
+    reauthMethod: 'google' | 'password';
+    password?: string;
+    confirmPhrase: string;
+  }): Promise<AccountDeleteOutcome> => {
+    const targetUid = userRef.current?.uid;
+    if (!targetUid || userRef.current?.isLocalDev) {
+      return { ok: false, error: 'Account deletion is only available for signed-in cloud accounts.' };
+    }
+    const freshToken = await reauthenticateCurrentUser({
+      method: params.reauthMethod,
+      password: params.password,
+    });
+    const res = await fetch('/api/account/delete', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${freshToken}`,
+      },
+      body: JSON.stringify({ confirmPhrase: params.confirmPhrase }),
+    });
+    const payload = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      error?: string;
+      steps?: AccountDeleteOutcome['steps'];
+    } | null;
+
+    const serverSteps = Array.isArray(payload?.steps) ? payload.steps : [];
+    if (!res.ok || !payload?.ok) {
+      return {
+        ok: false,
+        error:
+          payload?.error ||
+          'Server cleanup did not complete. Your Firebase account was retained so you can retry safely.',
+        steps: serverSteps,
+      };
+    }
+
+    try {
+      await deleteClientFirestoreAndStorageData(targetUid);
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? `Cloud document cleanup failed: ${err.message}. Your Firebase account was retained so you can retry.`
+            : 'Cloud document cleanup failed. Your Firebase account was retained so you can retry.',
+        steps: [
+          ...serverSteps,
+          { step: 'firestore_storage', status: 'failed', detail: 'Retry required' },
+        ],
+      };
+    }
+
+    const withCloudSteps: NonNullable<AccountDeleteOutcome['steps']> = [
+      ...serverSteps,
+      { step: 'firestore_storage', status: 'completed' },
+    ];
+
+    try {
+      await deleteCurrentFirebaseUser();
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? `Could not delete Firebase Auth account: ${err.message}. Please retry.`
+            : 'Could not delete Firebase Auth account. Please retry.',
+        steps: [
+          ...withCloudSteps,
+          { step: 'firebase_auth', status: 'failed', detail: 'Retry required' },
+        ],
+      };
+    }
+
+    stopSpeaking();
+    stopWakeListener();
+    stopLiveSession(false);
+    clearAccessToken();
+    clearCachedMemoryData(targetUid);
+    clearCachedLocationPrefs(targetUid);
+    clearWebAccountDeletionPreferences(targetUid);
+    setSidebarCollapsed(false);
+    resetSignedOutWorkspaceState();
+    setAuthNotice('Your account and associated workspace data have been permanently deleted.');
+    return {
+      ok: true,
+      steps: [...withCloudSteps, { step: 'firebase_auth', status: 'completed' }],
+    };
+  };
+
   const handleSignOut = async () => {
     stopSpeaking();
     stopWakeListener();
     stopLiveSession(false);
     await logout();
-    setUser(null);
-    setAccessToken(null);
-    setSchedule([]);
-    setComms([]);
-    setGmailDrafts([]);
-    setTasks([]);
-    setMessages([]);
-    setWorkItems([]);
-    setWebsites([]);
-    setMemories([]);
-    setWorkflows([]);
-    const resetLoc = { defaultCity: '', defaultTimezone: detectBrowserTimezone() };
-    setLocationPrefs(resetLoc);
-    locationPrefsRef.current = resetLoc;
-    pendingLiveSourcesRef.current = null;
-    setMemoryDrawerOpen(false);
-    setMemoryExtractStatus(null);
-    setActiveWebsiteId(null);
-    setWebsiteUndoMap({});
-    setWebsiteSummary(null);
-    setWebsiteError(null);
-    setDesktopHandsTask(null);
-    setDesktopHandsWorkflow(null);
-    setNeedsAuth(true);
+    resetSignedOutWorkspaceState();
   };
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('jarvis_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  }, []);
 
   const handleSelectSection = (section: NavSection) => {
     setActiveSection(section);
-    if (section === 'briefing') {
-      setBriefingTab('schedule');
-    }
-    if (section === 'desktop-hands') {
+    setMobileMenuOpen(false);
+    if (section === 'computer-control') {
       setHandsExpandNonce((n) => n + 1);
     }
-    const target = document.getElementById(section);
-    if (target) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-    if (section === 'task-manager') {
-      window.setTimeout(() => taskInputRef.current?.focus(), 250);
-    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSpeakHandsLine = useCallback(
@@ -3621,7 +4110,14 @@ export default function App() {
       }
       if (!response.ok) {
         if (response.status === 429 || response.status === 401 || response.status === 403) {
-          void fetch('/api/providers/status', { cache: 'no-store' })
+          void getWebAuthHeaders()
+            .then((hdrs) =>
+              fetch('/api/providers/status', {
+                cache: 'no-store',
+                credentials: 'include',
+                headers: hdrs,
+              })
+            )
             .then((r) => (r.ok ? r.json() : null))
             .then((pData) => {
               if (pData && typeof pData.aiConfigured === 'boolean') {
@@ -3856,9 +4352,13 @@ export default function App() {
       prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n))
     );
     if (notif.id.startsWith('cal-') && schedule.length > 0) {
+      setActiveSection('workspace');
+      setWorkspaceTab('briefing');
       setBriefingTab('schedule');
       setSelectedScheduleItem(schedule[0]);
     } else if (notif.id.startsWith('mail-')) {
+      setActiveSection('workspace');
+      setWorkspaceTab('briefing');
       setBriefingTab('comms');
     }
   };
@@ -3882,9 +4382,18 @@ export default function App() {
         <SignedOutLaunchScreen
           onSignIn={handleLogin}
           onSignInRedirect={handleLoginRedirect}
+          onEmailSignIn={handleEmailSignIn}
+          onEmailSignUp={handleEmailSignUp}
+          onPasswordReset={handlePasswordReset}
           onContinueLocalDev={
             isLocalDevAvailable() ? handleEnterOfflineLocalMode : undefined
           }
+          pendingVerificationEmail={pendingVerificationEmail}
+          verificationNotice={verificationNotice}
+          verificationBusy={verificationBusy}
+          onResendVerification={handleResendVerification}
+          onCheckVerification={handleCheckVerification}
+          onSignOutPending={handleSignOut}
           isSigningIn={isLoggingIn}
           notice={authNotice}
           popupBlocked={popupBlocked}
@@ -3900,11 +4409,15 @@ export default function App() {
     );
   }
 
+  const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
+
   return (
     <div className="min-h-screen flex bg-surface text-on-surface">
       <LeftNavRail
         activeSection={activeSection}
         onSelectSection={handleSelectSection}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleSidebar}
         focusShield={focusShield}
         onToggleFocusShield={handleToggleFocusShield}
         userName={user?.displayName || 'Workspace User'}
@@ -3912,6 +4425,7 @@ export default function App() {
         isLocalDev={Boolean(user?.isLocalDev)}
         memoryCount={memories.length}
         memoryLearningPaused={memoryLearningPaused}
+        unreadNotificationsCount={unreadNotificationsCount}
         onOpenMemory={() => {
           setMemoryExtractStatus(null);
           setMemoryDrawerOpen(true);
@@ -3921,14 +4435,15 @@ export default function App() {
 
       <div className="flex-1 flex flex-col min-w-0">
         <TopTelemetryBar
-          latencyMs={latencyMs}
-          cpuPercent={cpuPercent}
+          activeSection={activeSection}
           isBusy={thinking}
           aiConfigured={aiHealth.aiConfigured}
           aiProvider={aiHealth.provider}
           webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenSetupModal={() => setSetupModalOpen(true)}
           onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
+          onOpenNotificationsPage={() => handleSelectSection('notifications')}
           onRunMorningRoutine={handleRunMorningRoutine}
           notifications={notifications}
           onMarkAllRead={() =>
@@ -3948,276 +4463,43 @@ export default function App() {
           onStopAll={handleTaskBarStopAll}
         />
 
-        <main className="flex-1 p-3 sm:p-6 grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-6 items-start">
-          <DesktopHandsPanel
-            assistantName={activePersona.name}
-            voiceConfig={voiceConfig}
-            aiConfigured={aiHealth.aiConfigured}
-            liveVoiceActive={liveStatus === 'live' || liveStatus === 'connecting'}
-            sharedScreenStream={screenStream}
-            incomingTask={desktopHandsTask}
-            workflows={workflows}
-            incomingWorkflow={desktopHandsWorkflow}
-            openSetupNonce={handsSetupNonce}
-            expandNonce={handsExpandNonce}
-            onSpeakLine={handleSpeakHandsLine}
-            onOpenAiSetup={() => setSetupModalOpen(true)}
-            onNotify={handleHandsNotify}
-            onSaveWorkflow={handleSaveWorkflow}
-            onUpdateWorkflow={handleUpdateWorkflow}
-            onDeleteWorkflow={handleDeleteWorkflow}
-            onIncrementWorkflowRun={handleIncrementWorkflowRun}
-            onTaskCompleted={handleDesktopTaskCompleted}
-            controlSignal={desktopControlSignal}
-            onBridgeConnectionChange={handleBridgeConnectionChange}
-            onTaskLifecycleEvent={handleDesktopTaskLifecycleEvent}
-          />
-
-          {/* Left 4 Columns: Daily Briefing & Task Manager */}
-          <section id="briefing" className="xl:col-span-4 flex flex-col gap-6">
-            <DailyBriefingCard
-              activeTab={briefingTab}
-              onTabChange={setBriefingTab}
-              schedule={schedule}
-              comms={comms}
-              drafts={gmailDrafts}
-              loadingSchedule={loadingSchedule}
-              loadingComms={loadingComms}
-              loadingDrafts={loadingDrafts}
-              scheduleError={scheduleError}
-              commsError={commsError}
-              onRefresh={() => {
-                if (accessToken) void fetchWorkspaceData(accessToken);
-              }}
-              onReconnect={handleLogin}
-              onSelectScheduleItem={setSelectedScheduleItem}
-              onDraftReplyWithJarvis={handleDraftReplyWithJarvis}
-              onComposeReplyModal={(comm) => {
-                setSendEmailError(null);
-                setDraftStatusMessage(null);
-                setEmailDraft({
-                  to: comm.senderEmail || '',
-                  recipientName: comm.sender,
-                  subject: comm.subject?.startsWith('Re:')
-                    ? comm.subject
-                    : `Re: ${comm.subject || 'Your message'}`,
-                  body: '',
-                  threadId: comm.threadId,
-                });
-              }}
-              onComposeNewEmail={() => {
-                setSendEmailError(null);
-                setDraftStatusMessage(null);
-                setEmailDraft({
-                  to: '',
-                  recipientName: 'Recipient',
-                  subject: '',
-                  body: '',
-                });
-              }}
-              onOpenDraftModal={(draft) => {
-                setSendEmailError(null);
-                setDraftStatusMessage('Loaded from your Gmail Drafts.');
-                setEmailDraft({
-                  draftId: draft.draftId,
-                  to: draft.to,
-                  recipientName: draft.recipientName,
-                  subject: draft.subject,
-                  body: draft.body,
-                  threadId: draft.threadId,
-                  savedInGmail: true,
-                });
-              }}
-              onDeleteDraft={(draftId) => void handleDeleteGmailDraft(draftId)}
+        <main className="flex-1 px-4 py-5 sm:px-6 sm:py-6 pb-24 lg:pb-8 min-w-0">
+          {/* Keep Computer Control (DesktopHandsPanel) mounted across tabs so bridge WebSocket & Stage 7 CloudTaskReceiver stay connected */}
+          <div
+            className={
+              activeSection === 'computer-control'
+                ? 'flex flex-col gap-6 max-w-[1320px] w-full mx-auto'
+                : 'hidden'
+            }
+          >
+            <PageHeader
+              title="Computer Control"
+              description="Control your connected Windows desktop with vision-guided actions, local safety approvals, and Screen Guard inspection."
             />
-
-            <TaskManagerCard
-              tasks={tasks}
-              filter={taskFilter}
-              onFilterChange={setTaskFilter}
-              onAddTask={(title) => void handleAddTask(title, 'Today')}
-              onToggleTask={(id) => void handleToggleTask(id)}
-              onDeleteTask={(id) => void handleDeleteTask(id)}
-              inputRef={taskInputRef}
-            />
-
-            <WebsiteBuilderCard
-              sites={websites.map((w) => ({
-                ...w,
-                previousHtml: websiteUndoMap[w.id],
-              }))}
-              activeSiteId={activeWebsiteId}
-              building={buildingWebsite}
-              summaryMessage={websiteSummary}
-              errorMessage={websiteError}
-              onSelectSite={setActiveWebsiteId}
-              onBuildWebsite={(prompt, title) =>
-                void runWebsiteGeneration({
-                  mode: 'build',
-                  prompt,
-                  titleOverride: title,
-                })
-              }
-              onEditWebsite={(instruction) =>
-                void runWebsiteGeneration({
-                  mode: 'edit',
-                  prompt: instruction,
-                })
-              }
-              onUndoEdit={(siteId) => void handleUndoWebsiteEdit(siteId)}
-              onDeleteSite={(siteId) => void handleDeleteWebsite(siteId)}
-            />
-          </section>
-
-          {/* Center 4 Columns: Holographic Golden Neural Core & Creator/Work Hub */}
-          <section id="neural-core" className="xl:col-span-4 flex flex-col gap-6">
-            <NeuralCorePanel
-              listening={listening}
-              onToggleListening={() => setListening((prev) => !prev)}
-              thinking={thinking}
-              liveStatus={liveStatus}
-              liveVoiceMode={aiHealth.liveVoiceSupported ? 'gemini' : 'universal'}
+            <DesktopHandsPanel
+              key={user?.uid || 'anon'}
+              hideEmbeddedDevicesBar
               assistantName={activePersona.name}
-              speechLang={activeLanguage.speechLang}
-              liveUserDraft={liveUserDraft}
-              liveAssistantDraft={liveAssistantDraft}
-              screenSharing={screenSharing}
-              wakeWordEnabled={voiceConfig.captureMode === 'Wake "Jarvis"'}
-              onStartWakeListener={startWakeListener}
-              onStopWakeListener={stopWakeListener}
-              onStartLiveSession={() => void startLiveSession()}
-              onStopLiveSession={() => stopLiveSession(false)}
-              onStartScreenWatch={() => void startScreenWatch()}
-              onStopScreenWatch={stopScreenWatch}
-              speakingMessageId={speakingMessageId}
-              spokenReplies={voiceConfig.spokenReplies}
-              onToggleSpokenReplies={() =>
-                handleVoiceConfigChange({
-                  ...voiceConfig,
-                  spokenReplies: !voiceConfig.spokenReplies,
-                })
-              }
-              onSpeakMessage={(msg) => void speakMessage(msg)}
-              onStopSpeaking={stopSpeaking}
-              messages={messages}
-              errorMessage={errorMessage}
-              onSendMessage={(text, source) => void handleSendMessage(text, source)}
-              onOpenReviewBrief={() => {
-                if (schedule.length > 0) setSelectedScheduleItem(schedule[0]);
-              }}
-              focusTimerSeconds={focusTimerSeconds}
-              focusTimerRunning={focusTimerRunning}
-              onToggleFocusTimer={() =>
-                setFocusTimerRunning((prev) => !prev)
-              }
-              onResetFocusTimer={() => {
-                setFocusTimerRunning(false);
-                setFocusTimerSeconds(null);
-              }}
-              webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
-              webSearchChecked={aiHealth.checked}
-              webSearchProvider={aiHealth.webSearchProvider}
-              geminiLiveReady={!aiHealth.checked || aiHealth.liveVoiceSupported}
-              geminiStatus={aiHealth.geminiStatus}
-              isOnline={isOnline}
-              locationPrefs={locationPrefs}
-              onOpenSetupModal={() => setSetupModalOpen(true)}
-              onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
-            />
-
-            <SocialCommandCenter
-              items={workItems}
-              busy={thinking}
-              userId={user?.uid ?? null}
-              isLocalDevUser={isLocalDevUser}
-              mediaAssets={mediaAssets}
-              workspaceConnected={Boolean(accessToken)}
-              onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
-              onAssetUploaded={handleAddMediaAsset}
-              onRenameMediaAsset={handleRenameMediaAsset}
-              onDeleteMediaAsset={handleDeleteMediaAsset}
-              onCreateBlank={(payload) => void handleCreateWorkItem(payload)}
-              onAskJarvisCreate={({ platform, format, topic }) => {
-                void handleSendMessage(
-                  `Create a ${platform} ${format} about "${topic}" using create_work_item. Include a strong hook, complete ready-to-use copy/script/plan, and relevant tags.`,
-                  'text'
-                );
-              }}
-              onUpdateItem={(id, patch) => void handleUpdateWorkItem(id, patch)}
-              onDeleteItem={(id) => void handleDeleteWorkItem(id)}
-              onPushToTasks={(item) =>
-                void handleAddTask(
-                  `${WORK_PLATFORM_SHORT_LABELS[item.platform]}: ${item.title}`,
-                  'Today'
-                )
-              }
-              onDraftEmailFromWork={(item) => {
-                void saveEmailDraftToGmail(
-                  {
-                    to: '',
-                    recipientName: 'Partner / Client',
-                    subject: `${item.platform === 'work' ? 'Project' : WORK_PLATFORM_LABELS[item.platform]}: ${item.title}`,
-                    body: item.content || `Sharing details for ${item.title}.`,
-                  },
-                  true
-                );
-              }}
-            />
-          </section>
-
-          {/* Right 4 Columns: Voice & Gesture + Task Shortcuts */}
-          <aside className="xl:col-span-4 flex flex-col gap-6">
-            <VoiceGestureCard
-              config={voiceConfig}
-              onChange={handleVoiceConfigChange}
-              onTestVoice={handleTestVoice}
-              testingVoice={speakingMessageId === 'voice-preview'}
-              geminiLiveReady={!aiHealth.checked || aiHealth.liveVoiceSupported}
-              onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
-            />
-
-            <TaskShortcutsCard
-              disabled={thinking}
-              onNewTaskShortcut={() => {
-                setActiveSection('task-manager');
-                taskInputRef.current?.scrollIntoView({
-                  behavior: 'smooth',
-                  block: 'center',
-                });
-                window.setTimeout(() => taskInputRef.current?.focus(), 200);
-              }}
-              onStart25mTimer={() => {
-                setFocusTimerSeconds(25 * 60);
-                setFocusTimerRunning(true);
-                setFocusShield(true);
-                void persistSettings(true, voiceConfig);
-                void saveMessageToCloud({
-                  role: 'assistant',
-                  source: 'system',
-                  timestamp: formatNowTime(),
-                  text: 'Started a 25-minute Deep Focus timer and activated Focus Shield.',
-                  actionsApplied: [
-                    'Started 25m Deep Focus timer',
-                    'Focus Shield Active',
-                  ],
-                });
-              }}
-              onStandupNote={() =>
-                void handleSendMessage(
-                  'Draft a daily standup update from my completed and open tasks',
-                  'text'
-                )
-              }
-              onDeferTasks={() => {
-                handleDeferOpenTasks();
-                void saveMessageToCloud({
-                  role: 'assistant',
-                  source: 'system',
-                  timestamp: formatNowTime(),
-                  text: 'Rescheduled your open tasks to Tomorrow.',
-                  actionsApplied: ['Open tasks tagged Tomorrow'],
-                });
-              }}
+              voiceConfig={voiceConfig}
+              aiConfigured={aiHealth.aiConfigured}
+              liveVoiceActive={liveStatus === 'live' || liveStatus === 'connecting'}
+              sharedScreenStream={screenStream}
+              incomingTask={desktopHandsTask}
+              workflows={workflows}
+              incomingWorkflow={desktopHandsWorkflow}
+              openSetupNonce={handsSetupNonce}
+              expandNonce={handsExpandNonce}
+              onSpeakLine={handleSpeakHandsLine}
+              onOpenAiSetup={() => setSetupModalOpen(true)}
+              onNotify={handleHandsNotify}
+              onSaveWorkflow={handleSaveWorkflow}
+              onUpdateWorkflow={handleUpdateWorkflow}
+              onDeleteWorkflow={handleDeleteWorkflow}
+              onIncrementWorkflowRun={handleIncrementWorkflowRun}
+              onTaskCompleted={handleDesktopTaskCompleted}
+              controlSignal={desktopControlSignal}
+              onBridgeConnectionChange={handleBridgeConnectionChange}
+              onTaskLifecycleEvent={handleDesktopTaskLifecycleEvent}
             />
 
             <ScreenGuardCard
@@ -4240,9 +4522,432 @@ export default function App() {
               }
               onClearMistakes={() => setMistakes([])}
             />
-          </aside>
+          </div>
+
+          {activeSection === 'overview' && (
+            <OverviewView
+              userName={user?.displayName || 'Workspace User'}
+              aiConfigured={aiHealth.aiConfigured}
+              aiProvider={aiHealth.provider}
+              webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
+              tasks={tasks}
+              messages={messages}
+              notifications={notifications}
+              onNavigate={handleSelectSection}
+              onToggleTask={(id) => void handleToggleTask(id)}
+              onOpenNewTask={() => {
+                setActiveSection('workspace');
+                setWorkspaceTab('tasks');
+                window.setTimeout(() => taskInputRef.current?.focus(), 120);
+              }}
+              onOpenApiKeys={() => setApiKeysModalOpen(true)}
+              onRunMorningRoutine={handleRunMorningRoutine}
+              onSelectNotification={handleSelectNotification}
+            />
+          )}
+
+          {activeSection === 'assistant' && (
+            <div className="flex flex-col gap-6 max-w-[1320px] w-full mx-auto">
+              <PageHeader
+                title="AI Assistant"
+                description="Chat, live voice, grounded web search, and quick voice/gesture configuration."
+              />
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+                <div className="xl:col-span-8 min-w-0">
+                  <NeuralCorePanel
+                    listening={listening}
+                    onToggleListening={() => setListening((prev) => !prev)}
+                    thinking={thinking}
+                    liveStatus={liveStatus}
+                    liveVoiceMode={aiHealth.liveVoiceSupported ? 'gemini' : 'universal'}
+                    assistantName={activePersona.name}
+                    speechLang={activeLanguage.speechLang}
+                    language={voiceConfig.language}
+                    onChangeLanguage={(nextLang) =>
+                      handleVoiceConfigChange({
+                        ...voiceConfig,
+                        language: nextLang,
+                      })
+                    }
+                    liveUserDraft={liveUserDraft}
+                    liveAssistantDraft={liveAssistantDraft}
+                    screenSharing={screenSharing}
+                    wakeWordEnabled={voiceConfig.captureMode === 'Wake "Jarvis"'}
+                    onStartWakeListener={startWakeListener}
+                    onStopWakeListener={stopWakeListener}
+                    onStartLiveSession={() => void startLiveSession()}
+                    onStopLiveSession={() => stopLiveSession(false)}
+                    onStartScreenWatch={() => void startScreenWatch()}
+                    onStopScreenWatch={stopScreenWatch}
+                    speakingMessageId={speakingMessageId}
+                    spokenReplies={voiceConfig.spokenReplies}
+                    onToggleSpokenReplies={() =>
+                      handleVoiceConfigChange({
+                        ...voiceConfig,
+                        spokenReplies: !voiceConfig.spokenReplies,
+                      })
+                    }
+                    onSpeakMessage={(msg) => void speakMessage(msg)}
+                    onStopSpeaking={stopSpeaking}
+                    messages={messages}
+                    errorMessage={errorMessage}
+                    onSendMessage={(text, source) => void handleSendMessage(text, source)}
+                    onOpenReviewBrief={() => {
+                      if (schedule.length > 0) setSelectedScheduleItem(schedule[0]);
+                    }}
+                    focusTimerSeconds={focusTimerSeconds}
+                    focusTimerRunning={focusTimerRunning}
+                    onToggleFocusTimer={() =>
+                      setFocusTimerRunning((prev) => !prev)
+                    }
+                    onResetFocusTimer={() => {
+                      setFocusTimerRunning(false);
+                      setFocusTimerSeconds(null);
+                    }}
+                    webSearchReady={isOnline && !healthUnreachable && (!aiHealth.checked || aiHealth.webSearchConfigured)}
+                    webSearchChecked={aiHealth.checked}
+                    webSearchProvider={aiHealth.webSearchProvider}
+                    geminiLiveReady={!aiHealth.checked || aiHealth.liveVoiceSupported}
+                    geminiStatus={aiHealth.geminiStatus}
+                    isOnline={isOnline}
+                    locationPrefs={locationPrefs}
+                    onOpenSetupModal={() => setSetupModalOpen(true)}
+                    onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
+                  />
+                </div>
+                <aside className="xl:col-span-4 min-w-0">
+                  <VoiceGestureCard
+                    config={voiceConfig}
+                    onChange={handleVoiceConfigChange}
+                    onTestVoice={handleTestVoice}
+                    testingVoice={speakingMessageId === 'voice-preview'}
+                    geminiLiveReady={!aiHealth.checked || aiHealth.liveVoiceSupported}
+                    onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
+                  />
+                </aside>
+              </div>
+            </div>
+          )}
+
+          {activeSection === 'devices' && (
+            <DevicesView onNotify={handleHandsNotify} />
+          )}
+
+          {activeSection === 'social-studio' && (
+            <div className="flex flex-col gap-6 max-w-[1380px] w-full mx-auto">
+              <PageHeader
+                title="Social Studio"
+                description="Manage connected social channels, creator content pipeline, media assets, publishing queue, and analytics."
+              />
+              <SocialCommandCenter
+                key={user?.uid || 'anon'}
+                items={workItems}
+                busy={thinking}
+                userId={user?.uid ?? null}
+                isLocalDevUser={isLocalDevUser}
+                mediaAssets={mediaAssets}
+                workspaceConnected={Boolean(accessToken)}
+                onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
+                onAssetUploaded={handleAddMediaAsset}
+                onRenameMediaAsset={handleRenameMediaAsset}
+                onDeleteMediaAsset={handleDeleteMediaAsset}
+                onCreateBlank={(payload) => void handleCreateWorkItem(payload)}
+                onAskJarvisCreate={({ platform, format, topic }) => {
+                  void handleSendMessage(
+                    `Create a ${platform} ${format} about "${topic}" using create_work_item. Include a strong hook, complete ready-to-use copy/script/plan, and relevant tags.`,
+                    'text'
+                  );
+                }}
+                onUpdateItem={(id, patch) => void handleUpdateWorkItem(id, patch)}
+                onDeleteItem={(id) => void handleDeleteWorkItem(id)}
+                onPushToTasks={(item) =>
+                  void handleAddTask(
+                    `${WORK_PLATFORM_SHORT_LABELS[item.platform]}: ${item.title}`,
+                    'Today'
+                  )
+                }
+                onDraftEmailFromWork={(item) => {
+                  void saveEmailDraftToGmail(
+                    {
+                      to: '',
+                      recipientName: 'Partner / Client',
+                      subject: `${item.platform === 'work' ? 'Project' : WORK_PLATFORM_LABELS[item.platform]}: ${item.title}`,
+                      body: item.content || `Sharing details for ${item.title}.`,
+                    },
+                    true
+                  );
+                }}
+              />
+            </div>
+          )}
+
+          {activeSection === 'workspace' && (
+            <div className="flex flex-col gap-6 max-w-[1320px] w-full mx-auto">
+              <PageHeader
+                title="Workspace"
+                description="Tasks, daily schedule, Gmail drafts, and generated web projects."
+              />
+              <SegmentedTabs
+                ariaLabel="Workspace sections"
+                options={[
+                  { id: 'tasks', label: 'Tasks', count: tasks.filter((t) => t.status === 'open').length },
+                  { id: 'briefing', label: 'Briefing & Gmail', count: schedule.length },
+                  { id: 'projects', label: 'Projects & Sites', count: websites.length },
+                ]}
+                activeId={workspaceTab}
+                onChange={setWorkspaceTab}
+              />
+
+              {workspaceTab === 'tasks' && (
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+                  <div className="xl:col-span-8 min-w-0">
+                    <TaskManagerCard
+                      tasks={tasks}
+                      filter={taskFilter}
+                      onFilterChange={setTaskFilter}
+                      onAddTask={(title) => void handleAddTask(title, 'Today')}
+                      onToggleTask={(id) => void handleToggleTask(id)}
+                      onDeleteTask={(id) => void handleDeleteTask(id)}
+                      inputRef={taskInputRef}
+                    />
+                  </div>
+                  <div className="xl:col-span-4 min-w-0">
+                    <TaskShortcutsCard
+                      disabled={thinking}
+                      onNewTaskShortcut={() => {
+                        taskInputRef.current?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'center',
+                        });
+                        window.setTimeout(() => taskInputRef.current?.focus(), 150);
+                      }}
+                      onStart25mTimer={() => {
+                        setFocusTimerSeconds(25 * 60);
+                        setFocusTimerRunning(true);
+                        setFocusShield(true);
+                        void persistSettings(true, voiceConfig);
+                        void saveMessageToCloud({
+                          role: 'assistant',
+                          source: 'system',
+                          timestamp: formatNowTime(),
+                          text: 'Started a 25-minute Deep Focus timer and activated Focus Shield.',
+                          actionsApplied: [
+                            'Started 25m Deep Focus timer',
+                            'Focus Shield Active',
+                          ],
+                        });
+                      }}
+                      onStandupNote={() =>
+                        void handleSendMessage(
+                          'Draft a daily standup update from my completed and open tasks',
+                          'text'
+                        )
+                      }
+                      onDeferTasks={() => {
+                        handleDeferOpenTasks();
+                        void saveMessageToCloud({
+                          role: 'assistant',
+                          source: 'system',
+                          timestamp: formatNowTime(),
+                          text: 'Rescheduled your open tasks to Tomorrow.',
+                          actionsApplied: ['Open tasks tagged Tomorrow'],
+                        });
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {workspaceTab === 'briefing' && (
+                <DailyBriefingCard
+                  activeTab={briefingTab}
+                  onTabChange={setBriefingTab}
+                  schedule={schedule}
+                  comms={comms}
+                  drafts={gmailDrafts}
+                  loadingSchedule={loadingSchedule}
+                  loadingComms={loadingComms}
+                  loadingDrafts={loadingDrafts}
+                  scheduleError={scheduleError}
+                  commsError={commsError}
+                  onRefresh={() => {
+                    if (accessToken) void fetchWorkspaceData(accessToken);
+                  }}
+                  onReconnect={handleLogin}
+                  onSelectScheduleItem={setSelectedScheduleItem}
+                  onDraftReplyWithJarvis={handleDraftReplyWithJarvis}
+                  onComposeReplyModal={(comm) => {
+                    setSendEmailError(null);
+                    setDraftStatusMessage(null);
+                    setEmailDraft({
+                      to: comm.senderEmail || '',
+                      recipientName: comm.sender,
+                      subject: comm.subject?.startsWith('Re:')
+                        ? comm.subject
+                        : `Re: ${comm.subject || 'Your message'}`,
+                      body: '',
+                      threadId: comm.threadId,
+                    });
+                  }}
+                  onComposeNewEmail={() => {
+                    setSendEmailError(null);
+                    setDraftStatusMessage(null);
+                    setEmailDraft({
+                      to: '',
+                      recipientName: 'Recipient',
+                      subject: '',
+                      body: '',
+                    });
+                  }}
+                  onOpenDraftModal={(draft) => {
+                    setSendEmailError(null);
+                    setDraftStatusMessage('Loaded from your Gmail Drafts.');
+                    setEmailDraft({
+                      draftId: draft.draftId,
+                      to: draft.to,
+                      recipientName: draft.recipientName,
+                      subject: draft.subject,
+                      body: draft.body,
+                      threadId: draft.threadId,
+                      savedInGmail: true,
+                    });
+                  }}
+                  onDeleteDraft={(draftId) => void handleDeleteGmailDraft(draftId)}
+                />
+              )}
+
+              {workspaceTab === 'projects' && (
+                <WebsiteBuilderCard
+                  sites={websites.map((w) => ({
+                    ...w,
+                    previousHtml: websiteUndoMap[w.id],
+                  }))}
+                  activeSiteId={activeWebsiteId}
+                  building={buildingWebsite}
+                  summaryMessage={websiteSummary}
+                  errorMessage={websiteError}
+                  onSelectSite={setActiveWebsiteId}
+                  onBuildWebsite={(prompt, title) =>
+                    void runWebsiteGeneration({
+                      mode: 'build',
+                      prompt,
+                      titleOverride: title,
+                    })
+                  }
+                  onEditWebsite={(instruction) =>
+                    void runWebsiteGeneration({
+                      mode: 'edit',
+                      prompt: instruction,
+                    })
+                  }
+                  onUndoEdit={(siteId) => void handleUndoWebsiteEdit(siteId)}
+                  onDeleteSite={(siteId) => void handleDeleteWebsite(siteId)}
+                />
+              )}
+            </div>
+          )}
+
+          {activeSection === 'automation' && (
+            <AutomationView
+              workflows={workflows}
+              bridgeConnected={bridgeConnected}
+              onRunSkillGoal={(goal) => {
+                setActiveSection('computer-control');
+                setDesktopHandsTask({ goal, nonce: Date.now() + Math.random() });
+              }}
+              onRunWorkflow={(wf) => {
+                setActiveSection('computer-control');
+                setDesktopHandsWorkflow({
+                  workflowId: wf.id,
+                  workflowName: wf.name,
+                  nonce: Date.now() + Math.random(),
+                });
+              }}
+              onDeleteWorkflow={handleDeleteWorkflow}
+              onOpenComputerControl={() => setActiveSection('computer-control')}
+              onNotify={handleHandsNotify}
+            />
+          )}
+
+          {activeSection === 'communication' && (
+            <CommunicationHubPanel googleAccessToken={accessToken} />
+          )}
+
+          {activeSection === 'notifications' && (
+            <NotificationsView
+              notifications={notifications}
+              onMarkAllRead={() =>
+                setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+              }
+              onSelectNotification={handleSelectNotification}
+            />
+          )}
+
+          {activeSection === 'settings' && (
+            <SettingsView
+              userName={user?.displayName || 'Workspace User'}
+              userEmail={user?.email || ''}
+              isLocalDev={Boolean(user?.isLocalDev)}
+              workspaceConnected={Boolean(accessToken)}
+              accountLifecycle={accountLifecycle}
+              onLinkGoogleAccount={handleLinkGoogleAccount}
+              onSendPasswordReset={handleSettingsPasswordReset}
+              onDeleteAccount={handleDeleteAccount}
+              focusShield={focusShield}
+              onToggleFocusShield={handleToggleFocusShield}
+              providersStatus={providersStatus}
+              aiConfigured={aiHealth.aiConfigured}
+              aiProvider={aiHealth.provider}
+              locationPrefs={locationPrefs}
+              memoryCount={memories.length}
+              memoryLearningPaused={memoryLearningPaused}
+              voiceConfig={voiceConfig}
+              testingVoice={speakingMessageId === 'voice-preview'}
+              geminiLiveReady={!aiHealth.checked || aiHealth.liveVoiceSupported}
+              onVoiceConfigChange={handleVoiceConfigChange}
+              onTestVoice={handleTestVoice}
+              onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
+              onOpenSetupModal={() => setSetupModalOpen(true)}
+              onOpenFirstRunWizard={() => setFirstRunOpen(true)}
+              onOpenMemory={() => {
+                setMemoryExtractStatus(null);
+                setMemoryDrawerOpen(true);
+              }}
+              onOpenDesktopHandsSetup={() => {
+                setActiveSection('computer-control');
+                setHandsSetupNonce((n) => n + 1);
+              }}
+              onReconnectWorkspace={() => void handleLogin()}
+              onSignOut={handleSignOut}
+            />
+          )}
         </main>
       </div>
+
+      <MobileBottomNav
+        activeSection={activeSection}
+        onSelectSection={handleSelectSection}
+        onOpenMore={() => setMobileMenuOpen(true)}
+        unreadNotificationsCount={unreadNotificationsCount}
+      />
+
+      <MobileNavDrawer
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        activeSection={activeSection}
+        onSelectSection={handleSelectSection}
+        focusShield={focusShield}
+        onToggleFocusShield={handleToggleFocusShield}
+        userName={user?.displayName || 'Workspace User'}
+        userEmail={user?.email || ''}
+        memoryCount={memories.length}
+        unreadNotificationsCount={unreadNotificationsCount}
+        onOpenMemory={() => {
+          setMemoryExtractStatus(null);
+          setMemoryDrawerOpen(true);
+        }}
+        onSignOut={handleSignOut}
+      />
 
       <BriefDetailModal
         item={selectedScheduleItem}
@@ -4289,7 +4994,7 @@ export default function App() {
         onOpenApiKeysModal={() => setApiKeysModalOpen(true)}
         onOpenDesktopHandsSetup={() => {
           setSetupModalOpen(false);
-          setActiveSection('desktop-hands');
+          setActiveSection('computer-control');
           setHandsSetupNonce((n) => n + 1);
           window.setTimeout(() => {
             document
@@ -4312,7 +5017,7 @@ export default function App() {
         isSigningIn={isLoggingIn}
         onSignIn={() => void handleLogin()}
         onOpenDesktopHands={() => {
-          setActiveSection('desktop-hands');
+          setActiveSection('computer-control');
           setHandsSetupNonce((n) => n + 1);
           window.setTimeout(() => {
             document

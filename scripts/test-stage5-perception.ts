@@ -22,10 +22,13 @@ import {
 } from '../server-browser-cdp.ts';
 import { TaskSupervisor } from '../server-task-supervisor.ts';
 import {
+  compileSkillMetadata,
+  deleteSkillSync,
   ensureHandsRegistryReady,
   getHandsSqliteDb,
   listSkillsSync,
   routeIntent,
+  upsertSkillSync,
 } from '../server-hands-engine.ts';
 
 function pct(samples: number[], p: number): number {
@@ -163,7 +166,7 @@ async function runTests() {
       });
     }
     const recent = engine.getRecentEvents(100, 'owner-a');
-    assert.equal(recent.length, 100);
+    assert.equal(recent.length, 64);
     assert.equal(engine.getMetrics().eventsReceived, 310);
   });
 
@@ -468,10 +471,23 @@ async function runTests() {
 
   // 17. Stage 3 skill fast-path compatibility
   await check('17. Stage 3 SQLite skill registry remains intact and queryable', () => {
-    const routed = routeIntent('nonexistent_stage5_probe_xyz_999');
-    assert.equal(routed.skill, undefined);
-    const skills = listSkillsSync();
-    assert.ok(skills.length >= 4);
+    const testOwner = 'fb:test_stage5_owner';
+    const probe = compileSkillMetadata({
+      id: 'stage5-probe-skill',
+      name: 'Stage 5 Probe Skill',
+      triggers: ['run stage 5 probe'],
+      steps: [{ mode: 'system', action: 'open_application', app: 'notepad', targetLabel: 'Notepad' }],
+      source: 'manual',
+    }).skill;
+    try {
+      upsertSkillSync(probe, false, testOwner);
+      const miss = routeIntent('nonexistent_stage5_probe_xyz_999', undefined, { ownerId: testOwner });
+      assert.equal(miss.skill, undefined);
+      const skills = listSkillsSync(undefined, testOwner);
+      assert.ok(skills.some((s) => s.id === probe.id));
+    } finally {
+      deleteSkillSync(probe.id, testOwner);
+    }
   });
 
   // 18. Stage 4 Browser CDP event-driven wait compatibility

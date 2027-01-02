@@ -61,4 +61,43 @@ object StreamLifecycleRules {
             }
         }
     }
+
+    /**
+     * Pure state transition applying SSE `done` completion metadata onto the target assistant
+     * turn and returning the next rolling conversation summary. Actions/controlIntent/tasks are
+     * attached read-only for UI inspection and NEVER auto-executed.
+     */
+    fun applyDoneMetadata(
+        messages: List<ChatMessageItem>,
+        assistantMsgId: String,
+        finalText: String,
+        metadata: ChatStreamDoneMetadata,
+        currentSummary: String
+    ): Pair<List<ChatMessageItem>, String> {
+        val updatedMessages = messages.map { item ->
+            if (item.id == assistantMsgId) {
+                item.copy(
+                    text = finalText,
+                    isStreaming = false,
+                    provider = metadata.provider ?: item.provider,
+                    model = metadata.model ?: item.model,
+                    planKind = metadata.planKind ?: item.planKind,
+                    complexity = metadata.complexity ?: item.complexity,
+                    citations = if (metadata.citations.isNotEmpty()) metadata.citations else item.citations,
+                    actions = metadata.actions,
+                    controlIntent = metadata.controlIntent,
+                    tasks = metadata.tasks
+                )
+            } else {
+                item
+            }
+        }
+        val nextSummary = metadata.rollingSummary ?: currentSummary
+        return updatedMessages to nextSummary
+    }
+
+    fun shouldFallbackToLocalTts(
+        serverSynthesisSucceeded: Boolean,
+        mediaPlaybackSucceeded: Boolean
+    ): Boolean = !serverSynthesisSucceeded || !mediaPlaybackSucceeded
 }

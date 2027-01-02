@@ -109,6 +109,11 @@ export function createTauriNativeAdapter(): NativeDesktopHostAdapter {
       | 'resume'
       | 'vault_status'
       | 'vault_delete'
+      | 'bridge_status'
+      | 'bridge_pair'
+      | 'bridge_unpair'
+      | 'bridge_rotate'
+      | 'bridge_execute'
       | 'control_plane_request'
       | 'system_diagnostics'
       | 'worker_start'
@@ -840,6 +845,232 @@ export function createTauriNativeAdapter(): NativeDesktopHostAdapter {
       } catch (err) {
         return {
           ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+
+    async bridgeStatus(bridgeUrl = '') {
+      const invoke = getTauriInvoke();
+      if (!invoke) {
+        return {
+          vaultAvailable: false,
+          hasToken: false,
+          connected: false,
+          error: 'Tauri native IPC runtime is not available.',
+        };
+      }
+      if (!activeSession || Date.now() >= activeSession.expiresAtMs) {
+        const ok = await establishSession(invoke);
+        if (!ok) {
+          return {
+            vaultAvailable: false,
+            hasToken: false,
+            connected: false,
+            error: 'Failed to establish authenticated native IPC session.',
+          };
+        }
+        sessionRequiredByHost = true;
+      }
+      const cleanUrl = bridgeUrl.trim();
+      const authRes = await buildCallAuth('bridge_status', `bridge_status|${cleanUrl}`, true);
+      if (!authRes.ok || !authRes.auth) {
+        return {
+          vaultAvailable: false,
+          hasToken: false,
+          connected: false,
+          error: authRes.ok ? 'Missing IPC session auth.' : authRes.error,
+        };
+      }
+      try {
+        const raw = await invoke(NATIVE_DESKTOP_EXTENDED_COMMANDS.bridgeStatus, {
+          request: { bridgeUrl: cleanUrl || undefined, auth: authRes.auth },
+        });
+        const data = asObject(raw);
+        if (!data) {
+          return { vaultAvailable: false, hasToken: false, connected: false, error: 'Invalid bridge status response.' };
+        }
+        return {
+          vaultAvailable: data.vaultAvailable === true,
+          hasToken: data.hasToken === true,
+          connected: data.connected === true,
+          bridgeUrl: typeof data.bridgeUrl === 'string' ? data.bridgeUrl : null,
+          bridgeVersion: typeof data.bridgeVersion === 'string' ? data.bridgeVersion : null,
+          os: typeof data.os === 'string' ? data.os : null,
+          platform: typeof data.platform === 'string' ? data.platform : null,
+          error: typeof data.error === 'string' ? data.error : null,
+        };
+      } catch (err) {
+        return {
+          vaultAvailable: false,
+          hasToken: false,
+          connected: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+
+    async bridgePair(bridgeUrl, token) {
+      const invoke = getTauriInvoke();
+      if (!invoke) {
+        return { success: false, bridgeUrl, error: 'Tauri native IPC runtime is not available.' };
+      }
+      if (!activeSession || Date.now() >= activeSession.expiresAtMs) {
+        const ok = await establishSession(invoke);
+        if (!ok) {
+          return { success: false, bridgeUrl, error: 'Failed to establish authenticated native IPC session.' };
+        }
+        sessionRequiredByHost = true;
+      }
+      const cleanUrl = bridgeUrl.trim();
+      const authRes = await buildCallAuth('bridge_pair', `bridge_pair|${cleanUrl}`, true);
+      if (!authRes.ok || !authRes.auth) {
+        return { success: false, bridgeUrl: cleanUrl, error: authRes.ok ? 'Missing IPC session auth.' : authRes.error };
+      }
+      try {
+        // Pairing token is passed strictly once into Rust DPAPI storage and never retained in JS/storage.
+        const raw = await invoke(NATIVE_DESKTOP_EXTENDED_COMMANDS.bridgePair, {
+          request: { bridgeUrl: cleanUrl, token: token.trim(), auth: authRes.auth },
+        });
+        const data = asObject(raw);
+        if (!data || data.success !== true) {
+          return {
+            success: false,
+            bridgeUrl: cleanUrl,
+            error: typeof data?.error === 'string' ? data.error : 'Native bridge pairing failed.',
+          };
+        }
+        return {
+          success: true,
+          bridgeUrl: typeof data.bridgeUrl === 'string' ? data.bridgeUrl : cleanUrl,
+          bridgeVersion: typeof data.bridgeVersion === 'string' ? data.bridgeVersion : null,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          success: false,
+          bridgeUrl: cleanUrl,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+
+    async bridgeUnpair() {
+      const invoke = getTauriInvoke();
+      if (!invoke) return { success: false, error: 'Tauri native IPC runtime is not available.' };
+      if (!activeSession || Date.now() >= activeSession.expiresAtMs) {
+        const ok = await establishSession(invoke);
+        if (!ok) return { success: false, error: 'Failed to establish authenticated native IPC session.' };
+        sessionRequiredByHost = true;
+      }
+      const authRes = await buildCallAuth('bridge_unpair', 'bridge_unpair|', true);
+      if (!authRes.ok || !authRes.auth) {
+        return { success: false, error: authRes.ok ? 'Missing IPC session auth.' : authRes.error };
+      }
+      try {
+        const raw = await invoke(NATIVE_DESKTOP_EXTENDED_COMMANDS.bridgeUnpair, {
+          request: { auth: authRes.auth },
+        });
+        const data = asObject(raw);
+        return {
+          success: data?.success === true,
+          error: typeof data?.error === 'string' ? data.error : null,
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async bridgeRotate(bridgeUrl) {
+      const invoke = getTauriInvoke();
+      if (!invoke) return { success: false, error: 'Tauri native IPC runtime is not available.' };
+      if (!activeSession || Date.now() >= activeSession.expiresAtMs) {
+        const ok = await establishSession(invoke);
+        if (!ok) return { success: false, error: 'Failed to establish authenticated native IPC session.' };
+        sessionRequiredByHost = true;
+      }
+      const cleanUrl = bridgeUrl.trim();
+      const authRes = await buildCallAuth('bridge_rotate', `bridge_rotate|${cleanUrl}`, true);
+      if (!authRes.ok || !authRes.auth) {
+        return { success: false, error: authRes.ok ? 'Missing IPC session auth.' : authRes.error };
+      }
+      try {
+        // Rotated token stays exclusively inside Rust DPAPI storage — never returned to JS.
+        const raw = await invoke(NATIVE_DESKTOP_EXTENDED_COMMANDS.bridgeRotate, {
+          request: { bridgeUrl: cleanUrl, auth: authRes.auth },
+        });
+        const data = asObject(raw);
+        if (!data || data.success !== true) {
+          return {
+            success: false,
+            error: typeof data?.error === 'string' ? data.error : 'Bridge token rotation failed.',
+          };
+        }
+        return {
+          success: true,
+          previousTokenValidUntil:
+            typeof data.previousTokenValidUntil === 'number' ? data.previousTokenValidUntil : null,
+          error: null,
+        };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async bridgeExecute(bridgeUrl, endpoint, payload) {
+      const invoke = getTauriInvoke();
+      if (!invoke) {
+        return { ok: false, status: 503, error: 'Tauri native IPC runtime is not available.' };
+      }
+      if (!activeSession || Date.now() >= activeSession.expiresAtMs) {
+        const ok = await establishSession(invoke);
+        if (!ok) {
+          return { ok: false, status: 401, error: 'Failed to establish authenticated native IPC session.' };
+        }
+        sessionRequiredByHost = true;
+      }
+      const cleanUrl = bridgeUrl.trim();
+      const cleanEndpoint = endpoint.trim();
+      const authRes = await buildCallAuth(
+        'bridge_execute',
+        `bridge_execute|${cleanUrl}|${cleanEndpoint}`,
+        true
+      );
+      if (!authRes.ok || !authRes.auth) {
+        return {
+          ok: false,
+          status: 401,
+          error: authRes.ok ? 'Missing IPC session auth.' : authRes.error,
+        };
+      }
+      try {
+        const raw = await invoke(NATIVE_DESKTOP_EXTENDED_COMMANDS.bridgeExecute, {
+          request: {
+            bridgeUrl: cleanUrl,
+            endpoint: cleanEndpoint,
+            payload: payload ?? undefined,
+            auth: authRes.auth,
+          },
+        });
+        const data = asObject(raw);
+        if (!data) {
+          return { ok: false, status: 500, error: 'Invalid response from native bridge broker.' };
+        }
+        const safeData = asObject(data.data);
+        if (safeData) {
+          delete safeData.token;
+          delete safeData.pairingToken;
+        }
+        return {
+          ok: data.ok === true,
+          status: typeof data.status === 'number' ? data.status : 500,
+          data: safeData,
+          error: typeof data.error === 'string' ? data.error : null,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 503,
           error: err instanceof Error ? err.message : String(err),
         };
       }

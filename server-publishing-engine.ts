@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Express, Request, Response } from 'express';
+import { verifyStudioFirebaseBearer } from './server-studio-engine.ts';
 import type { SocialPlatform } from './src/types/jarvis.ts';
 import type {
   CampaignPublishSummary,
@@ -177,6 +178,52 @@ function flushJsonFallback(): void {
   }
 }
 
+export function purgePublishingDataForOwner(
+  ownerId: string
+): { deletedVariants: number; deletedJobs: number } {
+  const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+  if (!cleanOwner.startsWith('fb:') || cleanOwner.length <= 3) {
+    return { deletedVariants: 0, deletedJobs: 0 };
+  }
+  if (sqliteDb) {
+    sqliteDb.exec('BEGIN IMMEDIATE');
+    try {
+      const vRes = sqliteDb.prepare('DELETE FROM publishing_variants WHERE owner_id = ?').run(cleanOwner);
+      const jRes = sqliteDb.prepare('DELETE FROM publishing_jobs WHERE owner_id = ?').run(cleanOwner);
+      sqliteDb.exec('COMMIT');
+      return {
+        deletedVariants: Number((vRes as { changes?: number })?.changes || 0),
+        deletedJobs: Number((jRes as { changes?: number })?.changes || 0),
+      };
+    } catch (err) {
+      try {
+        sqliteDb.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+  let deletedVariants = 0;
+  let deletedJobs = 0;
+  for (const [id, v] of Object.entries(jsonCache.variants)) {
+    if (v.ownerId === cleanOwner) {
+      delete jsonCache.variants[id];
+      deletedVariants += 1;
+    }
+  }
+  for (const [id, j] of Object.entries(jsonCache.jobs)) {
+    if (j.ownerId === cleanOwner) {
+      delete jsonCache.jobs[id];
+      deletedJobs += 1;
+    }
+  }
+  if (deletedVariants > 0 || deletedJobs > 0) {
+    flushJsonFallback();
+  }
+  return { deletedVariants, deletedJobs };
+}
+
 // ---------------------------------------------------------------------------
 // Low-level repository operations
 // ---------------------------------------------------------------------------
@@ -253,7 +300,28 @@ export function deleteVariantRow(id: string, ownerId: string): boolean {
   return true;
 }
 
+function normalizeJobRecord(raw: PublishingEngineJob): PublishingEngineJob {
+  const rec = raw as PublishingEngineJob & { attempts?: number; maxAttempts?: number };
+  return {
+    ...raw,
+    retryCount:
+      typeof rec.retryCount === 'number' && Number.isFinite(rec.retryCount)
+        ? rec.retryCount
+        : typeof rec.attempts === 'number' && Number.isFinite(rec.attempts)
+          ? rec.attempts
+          : 0,
+    maxRetries:
+      typeof rec.maxRetries === 'number' && Number.isFinite(rec.maxRetries)
+        ? rec.maxRetries
+        : typeof rec.maxAttempts === 'number' && Number.isFinite(rec.maxAttempts)
+          ? rec.maxAttempts
+          : 3,
+    attemptLogs: Array.isArray(rec.attemptLogs) ? rec.attemptLogs : [],
+  };
+}
+
 export function saveJobRecord(job: PublishingEngineJob): void {
+  const normalized = normalizeJobRecord(job);
   if (sqliteDb) {
     sqliteDb
       .prepare(`
@@ -267,22 +335,22 @@ export function saveJobRecord(job: PublishingEngineJob): void {
           updated_at = excluded.updated_at
       `)
       .run(
-        job.id,
-        job.ownerId,
-        job.contentId,
-        job.variantId,
-        job.platform,
-        job.status,
-        job.idempotencyKey,
-        job.nextRunAt ?? null,
-        job.scheduledAt ?? null,
-        JSON.stringify(job),
-        job.createdAt,
-        job.updatedAt
+        normalized.id,
+        normalized.ownerId,
+        normalized.contentId,
+        normalized.variantId,
+        normalized.platform,
+        normalized.status,
+        normalized.idempotencyKey,
+        normalized.nextRunAt ?? null,
+        normalized.scheduledAt ?? null,
+        JSON.stringify(normalized),
+        normalized.createdAt,
+        normalized.updatedAt
       );
     return;
   }
-  jsonCache.jobs[job.id] = job;
+  jsonCache.jobs[normalized.id] = normalized;
   flushJsonFallback();
 }
 
@@ -291,9 +359,9 @@ export function getJobById(id: string): PublishingEngineJob | undefined {
     const row = sqliteDb
       .prepare('SELECT data_json FROM publishing_jobs WHERE id = ?')
       .get(id);
-    return row ? (JSON.parse(String(row.data_json)) as PublishingEngineJob) : undefined;
+    return row ? normalizeJobRecord(JSON.parse(String(row.data_json)) as PublishingEngineJob) : undefined;
   }
-  return jsonCache.jobs[id];
+  return jsonCache.jobs[id] ? normalizeJobRecord(jsonCache.jobs[id]) : undefined;
 }
 
 export function getJobByIdempotencyKey(key: string): PublishingEngineJob | undefined {
@@ -301,9 +369,10 @@ export function getJobByIdempotencyKey(key: string): PublishingEngineJob | undef
     const row = sqliteDb
       .prepare('SELECT data_json FROM publishing_jobs WHERE idempotency_key = ?')
       .get(key);
-    return row ? (JSON.parse(String(row.data_json)) as PublishingEngineJob) : undefined;
+    return row ? normalizeJobRecord(JSON.parse(String(row.data_json)) as PublishingEngineJob) : undefined;
   }
-  return Object.values(jsonCache.jobs).find((j) => j.idempotencyKey === key);
+  const found = Object.values(jsonCache.jobs).find((j) => j.idempotencyKey === key);
+  return found ? normalizeJobRecord(found) : undefined;
 }
 
 export function listJobsForOwner(ownerId: string): PublishingEngineJob[] {
@@ -311,12 +380,13 @@ export function listJobsForOwner(ownerId: string): PublishingEngineJob[] {
     const rows = sqliteDb
       .prepare('SELECT data_json FROM publishing_jobs WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 300')
       .all(ownerId);
-    return rows.map((r) => JSON.parse(String(r.data_json)) as PublishingEngineJob);
+    return rows.map((r) => normalizeJobRecord(JSON.parse(String(r.data_json)) as PublishingEngineJob));
   }
   return Object.values(jsonCache.jobs)
     .filter((j) => j.ownerId === ownerId)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 300);
+    .slice(0, 300)
+    .map(normalizeJobRecord);
 }
 
 function listActiveJobsForVariant(variantId: string): PublishingEngineJob[] {
@@ -325,11 +395,11 @@ function listActiveJobsForVariant(variantId: string): PublishingEngineJob[] {
     const rows = sqliteDb
       .prepare(`SELECT data_json FROM publishing_jobs WHERE variant_id = ? AND status IN ('scheduled','queued','publishing','verifying','retry_wait')`)
       .all(variantId);
-    return rows.map((r) => JSON.parse(String(r.data_json)) as PublishingEngineJob);
+    return rows.map((r) => normalizeJobRecord(JSON.parse(String(r.data_json)) as PublishingEngineJob));
   }
-  return Object.values(jsonCache.jobs).filter(
-    (j) => j.variantId === variantId && activeStatuses.includes(j.status)
-  );
+  return Object.values(jsonCache.jobs)
+    .filter((j) => j.variantId === variantId && activeStatuses.includes(j.status))
+    .map(normalizeJobRecord);
 }
 
 function listDueJobs(nowIso: string): PublishingEngineJob[] {
@@ -343,13 +413,14 @@ function listDueJobs(nowIso: string): PublishingEngineJob[] {
         LIMIT 25
       `)
       .all(nowIso);
-    return rows.map((r) => JSON.parse(String(r.data_json)) as PublishingEngineJob);
+    return rows.map((r) => normalizeJobRecord(JSON.parse(String(r.data_json)) as PublishingEngineJob));
   }
   const runnable: PublishingEngineStatus[] = ['queued', 'scheduled', 'retry_wait', 'verifying'];
   return Object.values(jsonCache.jobs)
     .filter((j) => runnable.includes(j.status) && (!j.nextRunAt || j.nextRunAt <= nowIso))
     .sort((a, b) => (a.nextRunAt || '').localeCompare(b.nextRunAt || ''))
-    .slice(0, 25);
+    .slice(0, 25)
+    .map(normalizeJobRecord);
 }
 
 // ---------------------------------------------------------------------------
@@ -644,16 +715,13 @@ export function cancelPublishingJob(ownerId: string, jobId: string, reason?: str
     cancelledAt: nowIso,
     completedAt: nowIso,
     error: reason || 'Cancelled by user.',
-    attemptLogs: [
-      ...job.attemptLogs,
-      {
-        attempt: job.retryCount,
-        at: nowIso,
-        stage: 'cancel',
-        outcome: 'failed',
-        message: reason || 'Job cancelled before publication.',
-      },
-    ],
+    attemptLogs: appendLog(job, {
+      attempt: job.retryCount,
+      at: nowIso,
+      stage: 'cancel',
+      outcome: 'failed',
+      message: reason || 'Job cancelled before publication.',
+    }),
     updatedAt: nowIso,
   };
   saveJobRecord(next);
@@ -730,7 +798,8 @@ export function retryPublishingJobManually(ownerId: string, jobId: string): Publ
 }
 
 function appendLog(job: PublishingEngineJob, log: PublishAttemptLog): PublishAttemptLog[] {
-  return [...job.attemptLogs.slice(-24), log];
+  const existing = Array.isArray(job.attemptLogs) ? job.attemptLogs : [];
+  return [...existing.slice(-24), log];
 }
 
 function computeBackoffMs(retryCount: number): number {
@@ -1117,8 +1186,12 @@ export async function runWorkerTick(): Promise<number> {
   const due = listDueJobs(lastTickAt);
   let processed = 0;
   for (const job of due) {
-    await processJobById(job.id);
-    processed += 1;
+    try {
+      await processJobById(job.id);
+      processed += 1;
+    } catch (err) {
+      console.error('[PublishingWorker] job error:', job.id, err instanceof Error ? err.message : err);
+    }
   }
   return processed;
 }
@@ -1185,32 +1258,17 @@ function verifyOwnerCookie(raw: string | undefined): string | null {
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
-    return Buffer.from(payload, 'base64url').toString('utf8') || null;
+    const decoded = Buffer.from(payload, 'base64url').toString('utf8') || '';
+    // Stage M3: only verified Firebase fb:<uid> identities are accepted (anonymous sess:*/st:* removed).
+    if (!decoded.startsWith('fb:') || decoded.length <= 3) return null;
+    return decoded;
   } catch {
     return null;
   }
 }
 
 async function verifyFirebaseBearer(idToken: string): Promise<string | null> {
-  try {
-    const cfgPath = path.resolve('firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return null;
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
-    if (!cfg.apiKey) return null;
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      }
-    );
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as { users?: Array<{ localId?: string }> };
-    return data.users?.[0]?.localId ?? null;
-  } catch {
-    return null;
-  }
+  return verifyStudioFirebaseBearer(idToken);
 }
 
 function isAllowedOrigin(req: Request): boolean {
@@ -1285,20 +1343,13 @@ async function resolveOrCreateOwnerForMutation(
   const cookies = parseCookies(req.headers.cookie);
   const existing = verifyOwnerCookie(cookies[OWNER_COOKIE_NAME]);
   if (existing) {
-    return { ownerId: existing, approvedBy: existing.startsWith('fb:') ? existing.slice(3) : 'local-session-user' };
+    return { ownerId: existing, approvedBy: existing.slice(3) };
   }
-  const created = `sess:${crypto.randomBytes(16).toString('hex')}`;
-  const isHttps =
-    req.secure ||
-    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
-  res.cookie(OWNER_COOKIE_NAME, signOwnerCookie(created), {
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: isHttps ? 'none' : 'lax',
-    path: '/',
-    maxAge: 30 * 24 * 60 * 60 * 1000,
+  res.status(401).json({
+    ok: false,
+    error: 'Verified Firebase authentication is required for publishing actions.',
   });
-  return { ownerId: created, approvedBy: 'local-session-user' };
+  return null;
 }
 
 // ---------------------------------------------------------------------------

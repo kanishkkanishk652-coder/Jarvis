@@ -36,7 +36,8 @@ import com.jarvis.commandcenter.viewmodel.JarvisUiState
 fun ChatScreen(
     state: JarvisUiState,
     onSendMessage: (String) -> Unit,
-    onCancelStream: () -> Unit
+    onCancelStream: () -> Unit,
+    onChangeLanguage: (String) -> Unit = {}
 ) {
     var draft by remember { mutableStateOf("") }
 
@@ -50,10 +51,66 @@ fun ChatScreen(
             style = MaterialTheme.typography.headlineSmall
         )
         Text(
-            text = "Synced history & Stage 8 streaming intelligence",
+            text = if (state.conversationSummary.isNotBlank()) {
+                "Synced history, rolling context active & Stage 8 streaming"
+            } else {
+                "Synced history & Stage 8 streaming intelligence"
+            },
             style = MaterialTheme.typography.labelMedium,
             color = JarvisColors.TextMuted
         )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        val isHindi = state.settings.language == "hi-IN"
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!isHindi && state.settings.language.startsWith("en-")) {
+                Button(
+                    onClick = { onChangeLanguage("en-IN") },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = JarvisColors.SurfaceHigh,
+                        contentColor = JarvisColors.PrimaryGold
+                    ),
+                    border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
+                ) {
+                    Text("English")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { onChangeLanguage("en-IN") },
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
+                ) {
+                    Text("English", color = JarvisColors.TextMuted)
+                }
+            }
+
+            if (isHindi) {
+                Button(
+                    onClick = { onChangeLanguage("hi-IN") },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = JarvisColors.SurfaceHigh,
+                        contentColor = JarvisColors.PrimaryGold
+                    ),
+                    border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
+                ) {
+                    Text("हिन्दी")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { onChangeLanguage("hi-IN") },
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, JarvisColors.OutlineHairline)
+                ) {
+                    Text("हिन्दी", color = JarvisColors.TextMuted)
+                }
+            }
+        }
 
         if (!state.chatError.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
@@ -113,7 +170,11 @@ fun ChatScreen(
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
-                placeholder = { Text("Message Jarvis...") },
+                placeholder = {
+                    Text(
+                        if (isHindi) "संदेश लिखें..." else "Message Jarvis..."
+                    )
+                },
                 modifier = Modifier.weight(1f),
                 singleLine = false,
                 maxLines = 4
@@ -177,8 +238,12 @@ private fun ChatBubble(message: ChatMessageItem) {
                 Text(
                     text = buildString {
                         append(message.timestampLabel)
-                        if (message.isStreaming) append(" · streaming")
-                        else if (!message.provider.isNullOrBlank()) append(" · ${message.provider}")
+                        if (message.isStreaming) {
+                            append(" · streaming")
+                        } else {
+                            if (!message.provider.isNullOrBlank()) append(" · ${message.provider}")
+                            if (!message.planKind.isNullOrBlank()) append(" · ${message.planKind}")
+                        }
                     },
                     style = MaterialTheme.typography.labelMedium
                 )
@@ -188,6 +253,84 @@ private fun ChatBubble(message: ChatMessageItem) {
                 text = message.text.ifBlank { "..." },
                 style = MaterialTheme.typography.bodyMedium
             )
+
+            if (!isUser && !message.isStreaming) {
+                message.controlIntent?.let { ci ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = buildString {
+                            append("Control intent: ${ci.intent}")
+                            if (!ci.confidence.isNullOrBlank()) append(" (${ci.confidence})")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = JarvisColors.TertiaryIce
+                    )
+                }
+
+                if (message.actions.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceHigh),
+                        border = BorderStroke(1.dp, JarvisColors.PrimaryGold.copy(alpha = 0.35f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Reported Actions (${message.actions.size}) · Review Only (Not Auto-Executed)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = JarvisColors.PrimaryGold
+                            )
+                            message.actions.take(5).forEach { act ->
+                                Text(
+                                    text = "• ${act.name}: ${act.argsSummary}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = JarvisColors.TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (message.tasks.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Referenced Tasks (${message.tasks.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = JarvisColors.SecondaryTeal
+                        )
+                        message.tasks.take(4).forEach { task ->
+                            Text(
+                                text = "• ${task.name} [${task.state}] — ${task.stage}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = JarvisColors.TextMuted
+                            )
+                        }
+                    }
+                }
+
+                if (message.citations.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Sources (${message.citations.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = JarvisColors.TertiaryIce
+                        )
+                        message.citations.take(5).forEach { cite ->
+                            Text(
+                                text = "• ${cite.title} (${cite.domain ?: cite.url})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = JarvisColors.TextMuted
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

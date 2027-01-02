@@ -143,7 +143,7 @@ export interface PrepareUnifiedTurnParams {
   checkControl?: boolean;
   checkLocalReply?: boolean;
   checkLearnedSkills?: boolean;
-  skillContext?: { activeApp?: string; activeWindowTitle?: string };
+  skillContext?: { activeApp?: string; activeWindowTitle?: string; ownerId?: string };
   candidates?: AdapterConfig[];
   freeOnly?: boolean;
   costPreference?: CostPreference;
@@ -258,7 +258,7 @@ export function classifyExecutionPlan(opts: {
   isRecovery?: boolean;
   timezone?: string;
   checkLearnedSkills?: boolean;
-  skillContext?: { activeApp?: string; activeWindowTitle?: string };
+  skillContext?: { activeApp?: string; activeWindowTitle?: string; ownerId?: string };
 }): ExecutionPlan {
   const clean = String(opts.message || '').trim();
   const taskRoute = classifyTaskRoute(clean, {
@@ -782,7 +782,10 @@ export async function prepareUnifiedTurn(
     wantsJson: params.wantsJson,
     timezone: params.timezone,
     checkLearnedSkills: params.checkLearnedSkills,
-    skillContext: params.skillContext,
+    skillContext: {
+      ...(params.skillContext ?? {}),
+      ownerId: params.skillContext?.ownerId ?? params.ownerId,
+    },
   });
 
   // 3. Tool filtering (minimal schema token footprint)
@@ -818,6 +821,7 @@ export async function prepareUnifiedTurn(
           costPreference: effectiveCostPref,
           preferLowLatency: params.source === 'voice' || plan.complexity === 'trivial',
           skipOpenCircuits: true,
+          ownerId: params.ownerId,
         })
       : [];
 
@@ -831,13 +835,26 @@ export async function prepareUnifiedTurn(
 /**
  * Secret-free read-only diagnostic snapshot of the unified intelligence layer.
  */
-export function getIntelligenceStatusSnapshot(): IntelligenceStatusSnapshot {
-  const telemetry = getTelemetrySummary();
+export function getIntelligenceStatusSnapshot(
+  ownerId?: string,
+  opts?: { isPlatformOwner?: boolean }
+): IntelligenceStatusSnapshot {
+  const isPlatOwner = opts?.isPlatformOwner === true;
+  const scopedOwner = !isPlatOwner && ownerId ? ownerId.trim() : undefined;
+  const telemetry = scopedOwner ? getTelemetrySummary(scopedOwner) : getTelemetrySummary();
+  const breakers = scopedOwner
+    ? getCircuitBreakerSnapshot(Date.now(), scopedOwner)
+    : getCircuitBreakerSnapshot();
+  const activeTasksCount = scopedOwner
+    ? taskSupervisor.getActiveTasks(scopedOwner).length
+    : ownerId
+      ? taskSupervisor.getActiveTasks(ownerId).length
+      : taskSupervisor.getActiveTasks().length;
   return {
     ok: true,
-    activeTasksCount: taskSupervisor.getActiveTasks().length,
+    activeTasksCount,
     capabilityStats: capabilityRegistry.getStats(),
-    circuitBreakers: getCircuitBreakerSnapshot(),
+    circuitBreakers: breakers,
     routing: {
       activeProvider: telemetry.activeProvider,
       activeModel: telemetry.activeModel,

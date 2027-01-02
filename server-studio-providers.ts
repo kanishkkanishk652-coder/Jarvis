@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
+import { getEffectiveKey, isEnvFallbackAllowedForRequest } from './server-byok.ts';
 import type {
   StudioAspectRatio,
   StudioCostEstimate,
@@ -13,7 +15,7 @@ import type {
   VoiceProviderStatus,
 } from './src/types/studio.ts';
 
-// Shared v1beta clients strictly using server-side GEMINI_API_KEY
+// Shared v1beta clients strictly using BYOK/policy-authorized Gemini API key
 let cachedMediaBeta: { key: string; client: GoogleGenAI } | null = null;
 function getMediaBetaClient(apiKey: string): GoogleGenAI {
   if (cachedMediaBeta && cachedMediaBeta.key === apiKey) {
@@ -163,14 +165,23 @@ export const VIDEO_PROVIDER_MODELS: Record<VideoProviderId, VideoProviderModelOp
   ],
 };
 
-function getGeminiKey(): string | undefined {
-  return process.env.GEMINI_API_KEY?.trim() || process.env.API_KEY?.trim() || undefined;
+function getGeminiKey(req?: IncomingMessage): string | undefined {
+  if (!req) return undefined;
+  const resolved = getEffectiveKey(req, 'gemini');
+  return resolved.key?.trim() || undefined;
 }
 
-export function getVideoProvidersStatus(): VideoProviderStatus[] {
-  const geminiKey = getGeminiKey();
-  const runwayKey = process.env.RUNWAYML_API_SECRET?.trim() || '';
-  const lumaKey = process.env.LUMAAI_API_KEY?.trim() || '';
+function getSharedStudioEnvKey(envVarName: string, req?: IncomingMessage): string {
+  if (!req || !isEnvFallbackAllowedForRequest(req)) {
+    return '';
+  }
+  return process.env[envVarName]?.trim() || '';
+}
+
+export function getVideoProvidersStatus(req?: IncomingMessage): VideoProviderStatus[] {
+  const geminiKey = getGeminiKey(req);
+  const runwayKey = getSharedStudioEnvKey('RUNWAYML_API_SECRET', req);
+  const lumaKey = getSharedStudioEnvKey('LUMAAI_API_KEY', req);
 
   return [
     {
@@ -228,9 +239,9 @@ export function getVideoProvidersStatus(): VideoProviderStatus[] {
   ];
 }
 
-export function getVoiceProvidersStatus(): VoiceProviderStatus[] {
-  const geminiKey = getGeminiKey();
-  const elevenKey = process.env.ELEVENLABS_API_KEY?.trim() || '';
+export function getVoiceProvidersStatus(req?: IncomingMessage): VoiceProviderStatus[] {
+  const geminiKey = getGeminiKey(req);
+  const elevenKey = getSharedStudioEnvKey('ELEVENLABS_API_KEY', req);
 
   return [
     {
@@ -356,13 +367,14 @@ export async function startVideoGeneration(params: {
   resolution: '540p' | '720p' | '1080p' | '4k';
   imageBase64?: string;
   imageMimeType?: string;
+  req?: IncomingMessage;
 }): Promise<StartedGenerationHandle> {
-  const { provider, model, prompt, aspectRatio, durationSec, resolution, imageBase64, imageMimeType } = params;
+  const { provider, model, prompt, aspectRatio, durationSec, resolution, imageBase64, imageMimeType, req } = params;
 
   if (provider === 'google_veo_31') {
-    const apiKey = getGeminiKey();
+    const apiKey = getGeminiKey(req);
     if (!apiKey) {
-      throw new Error('GEMINI_API_KEY is not configured on the server.');
+      throw new Error('No Gemini API key is configured for this account. Open API Keys & Providers to add your key.');
     }
     const allowedVeo = new Set([
       'veo-3.1-generate-001',
@@ -422,9 +434,9 @@ export async function startVideoGeneration(params: {
   }
 
   if (provider === 'google_omni_flash') {
-    const apiKey = getGeminiKey();
+    const apiKey = getGeminiKey(req);
     if (!apiKey) {
-      throw new Error('GEMINI_API_KEY is not configured on the server.');
+      throw new Error('No Gemini API key is configured for this account. Open API Keys & Providers to add your key.');
     }
     const client = getMediaBetaClient(apiKey);
     const safeAspect = aspectRatio === '9:16' ? '9:16' : '16:9';
@@ -487,10 +499,12 @@ export async function startVideoGeneration(params: {
   }
 
   if (provider === 'runway') {
-    const apiKey = process.env.RUNWAYML_API_SECRET?.trim();
+    const apiKey = getSharedStudioEnvKey('RUNWAYML_API_SECRET', req);
     if (!apiKey) {
       throw new Error(
-        'Runway is awaiting credentials. Set RUNWAYML_API_SECRET in your server environment.'
+        isEnvFallbackAllowedForRequest(req)
+          ? 'Runway is awaiting credentials. Set RUNWAYML_API_SECRET in your server environment.'
+          : 'Runway shared server key is restricted to authorized platform owners. Add your own Gemini key in API Keys & Providers.'
       );
     }
     const clampedDur = durationSec >= 8 ? 10 : 5;
@@ -541,10 +555,12 @@ export async function startVideoGeneration(params: {
   }
 
   if (provider === 'luma') {
-    const apiKey = process.env.LUMAAI_API_KEY?.trim();
+    const apiKey = getSharedStudioEnvKey('LUMAAI_API_KEY', req);
     if (!apiKey) {
       throw new Error(
-        'Luma Dream Machine is awaiting credentials. Set LUMAAI_API_KEY in your server environment.'
+        isEnvFallbackAllowedForRequest(req)
+          ? 'Luma Dream Machine is awaiting credentials. Set LUMAAI_API_KEY in your server environment.'
+          : 'Luma shared server key is restricted to authorized platform owners. Add your own Gemini key in API Keys & Providers.'
       );
     }
     // Luma official API requires HTTPS image URL for keyframes; report clearly if only raw base64 is passed
@@ -599,17 +615,18 @@ export async function pollVideoGeneration(params: {
   provider: VideoProviderId;
   generationId: string;
   operationName?: string;
+  req?: IncomingMessage;
 }): Promise<{
   status: 'generating' | 'succeeded' | 'failed';
   videoBuffer?: Buffer;
   mimeType?: string;
   error?: string;
 }> {
-  const { provider, generationId, operationName } = params;
+  const { provider, generationId, operationName, req } = params;
 
   if (provider === 'google_veo_31') {
-    const apiKey = getGeminiKey();
-    if (!apiKey) return { status: 'failed', error: 'GEMINI_API_KEY missing on server.' };
+    const apiKey = getGeminiKey(req);
+    if (!apiKey) return { status: 'failed', error: 'Gemini API key unavailable for this account.' };
     if (!operationName || !/^models\/[a-zA-Z0-9._-]+\/operations\/[a-zA-Z0-9._-]+$/.test(operationName)) {
       return { status: 'failed', error: 'Invalid Veo operation identifier.' };
     }
@@ -659,8 +676,8 @@ export async function pollVideoGeneration(params: {
   }
 
   if (provider === 'runway') {
-    const apiKey = process.env.RUNWAYML_API_SECRET?.trim();
-    if (!apiKey) return { status: 'failed', error: 'RUNWAYML_API_SECRET missing on server.' };
+    const apiKey = getSharedStudioEnvKey('RUNWAYML_API_SECRET', req);
+    if (!apiKey) return { status: 'failed', error: 'Runway credentials unavailable for this account.' };
     if (!/^[a-zA-Z0-9_-]{4,128}$/.test(generationId)) {
       return { status: 'failed', error: 'Invalid Runway task ID.' };
     }
@@ -695,8 +712,8 @@ export async function pollVideoGeneration(params: {
   }
 
   if (provider === 'luma') {
-    const apiKey = process.env.LUMAAI_API_KEY?.trim();
-    if (!apiKey) return { status: 'failed', error: 'LUMAAI_API_KEY missing on server.' };
+    const apiKey = getSharedStudioEnvKey('LUMAAI_API_KEY', req);
+    if (!apiKey) return { status: 'failed', error: 'Luma credentials unavailable for this account.' };
     if (!/^[a-zA-Z0-9_-]{4,128}$/.test(generationId)) {
       return { status: 'failed', error: 'Invalid Luma generation ID.' };
     }
@@ -736,10 +753,11 @@ export async function pollVideoGeneration(params: {
 export async function generateStoryboardImage(params: {
   prompt: string;
   aspectRatio: StudioAspectRatio;
+  req?: IncomingMessage;
 }): Promise<{ data: string; mimeType: string; model: string }> {
-  const apiKey = getGeminiKey();
+  const apiKey = getGeminiKey(params.req);
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
+    throw new Error('No Gemini API key is configured for this account. Open API Keys & Providers to add your key.');
   }
   const client = getImageAiClient(apiKey);
   const model = 'gemini-3.1-flash-lite-image';
@@ -769,13 +787,16 @@ export async function generateVoiceoverAudio(params: {
   voiceName: string;
   script: string;
   style?: string;
+  req?: IncomingMessage;
 }): Promise<{ buffer: Buffer; mimeType: string; ext: string; model: string; provider: VoiceProviderId }> {
   const script = params.script.trim().slice(0, 4000);
   if (!script) throw new Error('Voiceover script is empty.');
 
   if (params.provider === 'gemini_tts') {
-    const apiKey = getGeminiKey();
-    if (!apiKey) throw new Error('GEMINI_API_KEY is not configured on the server.');
+    const apiKey = getGeminiKey(params.req);
+    if (!apiKey) {
+      throw new Error('No Gemini API key is configured for this account. Open API Keys & Providers to add your key.');
+    }
     const safeModel =
       params.model === 'gemini-3.8-flash-tts'
         ? 'gemini-3.8-flash-tts'
@@ -817,10 +838,12 @@ export async function generateVoiceoverAudio(params: {
   }
 
   if (params.provider === 'elevenlabs') {
-    const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+    const apiKey = getSharedStudioEnvKey('ELEVENLABS_API_KEY', params.req);
     if (!apiKey) {
       throw new Error(
-        'ElevenLabs is awaiting credentials. Set ELEVENLABS_API_KEY in your server environment.'
+        isEnvFallbackAllowedForRequest(params.req)
+          ? 'ElevenLabs is awaiting credentials. Set ELEVENLABS_API_KEY in your server environment.'
+          : 'ElevenLabs shared server key is restricted to authorized platform owners. Use Gemini Studio TTS with your own Gemini key.'
       );
     }
     const safeVoiceId = /^[a-zA-Z0-9]{10,40}$/.test(params.voiceName)

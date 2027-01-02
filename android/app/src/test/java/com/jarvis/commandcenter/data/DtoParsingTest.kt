@@ -66,7 +66,22 @@ class DtoParsingTest {
                   "startedAtMs": 1700000000000
                 }
               ],
-              "supervisorHistory": [],
+              "supervisorHistory": [
+                {
+                  "id": "sup_hist_0",
+                  "name": "Morning Research Brief",
+                  "module": "intelligence",
+                  "state": "failed",
+                  "stage": "Provider timeout",
+                  "progressPct": 50,
+                  "paused": false,
+                  "cancellable": false,
+                  "errorMessage": "Upstream gateway timed out",
+                  "startedAtMs": 1699999000000,
+                  "updatedAtMs": 1699999050000,
+                  "completedAtMs": 1699999050000
+                }
+              ],
               "notifications": [
                 {
                   "id": "notif_1",
@@ -80,11 +95,20 @@ class DtoParsingTest {
                 }
               ],
               "intelligence": {
-                "activeProvider": "gemini",
-                "activeModel": "gemini-3.1-flash-lite-preview",
-                "learnedSkillsCount": 14,
-                "totalRequests": 42,
-                "estimatedTokensSaved": 18500
+                "ok": true,
+                "activeTasksCount": 1,
+                "capabilityStats": {
+                  "total": 14
+                },
+                "routing": {
+                  "activeProvider": "gemini",
+                  "activeModel": "gemini-3.1-flash-lite-preview",
+                  "sessionRequests": 42,
+                  "sessionFailures": 1,
+                  "providerSwitches": 2,
+                  "estimatedTokensSaved": 18500,
+                  "avgLatencyMs": 410
+                }
               },
               "providers": {
                 "webSearchConfigured": true,
@@ -109,17 +133,30 @@ class DtoParsingTest {
         assertTrue(overview.supervisorTasks[0].cancellable)
         assertNull(overview.supervisorTasks[0].error)
 
+        assertEquals(1, overview.supervisorHistory.size)
+        assertEquals("sup_hist_0", overview.supervisorHistory[0].id)
+        assertEquals("failed", overview.supervisorHistory[0].state)
+        assertEquals("Upstream gateway timed out", overview.supervisorHistory[0].error)
+        assertEquals(1699999050000L, overview.supervisorHistory[0].completedAtMs)
+
         assertEquals(1, overview.notifications.size)
         assertEquals("ct_101", overview.notifications[0].taskId)
 
         assertEquals("gemini", overview.intelligence.activeProvider)
+        assertEquals("gemini-3.1-flash-lite-preview", overview.intelligence.activeModel)
         assertEquals(14, overview.intelligence.learnedSkillsCount)
+        assertEquals(42, overview.intelligence.totalRequests)
+        assertEquals(18500L, overview.intelligence.estimatedTokensSaved)
+        assertEquals(1, overview.intelligence.sessionFailures)
+        assertEquals(2, overview.intelligence.providerSwitches)
+        assertEquals(410, overview.intelligence.avgLatencyMs)
+        assertEquals(1, overview.intelligence.activeTasksCount)
         assertTrue(overview.intelligence.webSearchConfigured)
         assertTrue(overview.intelligence.geminiLiveReady)
     }
 
     @Test
-    fun `buildChatBody formats bounded history and settings flags`() {
+    fun `buildChatBody formats bounded history, conversationSummary, and settings flags`() {
         val history = (1..20).map { i ->
             ChatMessageItem(
                 id = "m_$i",
@@ -139,12 +176,53 @@ class DtoParsingTest {
             memoryLearningPaused = true,
             micSensitivity = 65
         )
-        val body = JarvisJsonParser.buildChatBody("Status report", history, settings, "android")
+        val body = JarvisJsonParser.buildChatBody(
+            message = "Status report",
+            history = history,
+            settings = settings,
+            source = "android",
+            conversationSummary = "User previously reviewed Q3 automation tasks."
+        )
         assertEquals("Status report", body.getString("message"))
         assertEquals("android", body.getString("source"))
+        assertEquals("User previously reviewed Q3 automation tasks.", body.getString("conversationSummary"))
         assertEquals(14, body.getJSONArray("history").length())
         assertEquals("ultron", body.getJSONObject("voicePrefs").getString("persona"))
         assertFalse(body.getJSONObject("voicePrefs").getBoolean("spokenReplies"))
         assertTrue(body.getJSONObject("workspaceContext").getBoolean("focusShield"))
+    }
+
+    @Test
+    fun `cloudTaskType default payloads satisfy server validation and approval contracts`() {
+        val allowedBatchOps = setOf(
+            "click",
+            "double_click",
+            "type",
+            "press",
+            "hotkey",
+            "scroll",
+            "wait",
+            "focus_window"
+        )
+        val allowedBrowserOps = setOf("click", "type", "scroll", "wait", "snapshot", "focus_tab")
+
+        val batchPayload = JSONObject(CloudTaskType.DESKTOP_ACTION_BATCH.defaultPayloadJson)
+        val actions = batchPayload.getJSONArray("actions")
+        assertTrue(actions.length() >= 1)
+        assertTrue(allowedBatchOps.contains(actions.getJSONObject(0).getString("type")))
+        assertTrue(CloudTaskType.DESKTOP_ACTION_BATCH.requiresLocalApproval)
+
+        val browserActionPayload = JSONObject(CloudTaskType.BROWSER_ACTION.defaultPayloadJson)
+        assertTrue(allowedBrowserOps.contains(browserActionPayload.getString("action")))
+        assertTrue(CloudTaskType.BROWSER_ACTION.requiresLocalApproval)
+
+        val navigatePayload = JSONObject(CloudTaskType.BROWSER_NAVIGATE.defaultPayloadJson)
+        assertTrue(navigatePayload.getString("url").startsWith("https://"))
+        assertTrue(CloudTaskType.BROWSER_NAVIGATE.requiresLocalApproval)
+
+        val skillPayload = JSONObject(CloudTaskType.DESKTOP_SKILL_RUN.defaultPayloadJson)
+        assertTrue(skillPayload.has("skillId"))
+        assertTrue(skillPayload.getJSONObject("params").length() == 0)
+        assertTrue(CloudTaskType.DESKTOP_SKILL_RUN.requiresLocalApproval)
     }
 }

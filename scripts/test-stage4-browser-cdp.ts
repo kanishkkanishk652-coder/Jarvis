@@ -454,10 +454,11 @@ async function run(): Promise<void> {
         ],
         source: 'manual',
       }).skill;
-      upsertSkillSync(skill);
+      upsertSkillSync(skill, false, ownerId);
       createdSkillIds.push(skill.id);
 
       const route = routeIntent('search docs via cdp for webassembly', undefined, {
+        ownerId,
         capabilities: { system: true, browser: true, uia: false, vision: true },
       });
       assert.equal(route.skill?.id, skill.id);
@@ -514,8 +515,11 @@ async function run(): Promise<void> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ endpoint: 'http://192.168.1.9:9222', userAuthorized: true }),
       });
-      assert.equal(badHostRes.status, 400, 'non-loopback CDP endpoint must be rejected');
-      console.log('PASS [live-http] Cross-origin (403) and non-loopback endpoint (400) rejected on port 3000');
+      assert.ok(
+        badHostRes.status === 401 || badHostRes.status === 400,
+        `unauthenticated non-loopback CDP endpoint must be rejected (401/400), got ${badHostRes.status}`
+      );
+      console.log(`PASS [live-http] Cross-origin (403) and unauthenticated/non-loopback endpoint (${badHostRes.status}) rejected on port 3000`);
     }
 
     // Repeated mocked CDP p50/p95 benchmark (n=40)
@@ -574,7 +578,7 @@ async function run(): Promise<void> {
   } finally {
     for (const id of createdSkillIds) {
       try {
-        deleteSkillSync(id);
+        deleteSkillSync(id, ownerId);
       } catch {
         // ignore cleanup error
       }

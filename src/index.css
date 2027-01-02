@@ -1,28 +1,44 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * Jarvis Stage 10.0.1 Design System — Original Smoked Bronze Palette
+ * Exact color tokens restored from design/Jarvis_Command_Center__Neural_Core_.html
+ * and cross-verified with vite.config.ts, public/icon.svg, and Android Theme.kt.
+ */
 @theme {
+  /* Primary — Smoked Bronze Gold */
   --color-primary: #FFD165;
   --color-on-primary: #3F2E00;
   --color-primary-container: #EAB308;
   --color-on-primary-container: #251A00;
+
+  /* Secondary — Teal */
   --color-secondary: #4FDBC8;
   --color-on-secondary: #003731;
   --color-secondary-container: #005048;
   --color-on-secondary-container: #71F8E4;
+
+  /* Tertiary — Ice Blue */
   --color-tertiary: #ADDDFF;
   --color-on-tertiary: #00344C;
   --color-tertiary-container: #004C6C;
   --color-on-tertiary-container: #C7E7FF;
+
+  /* Semantic Error */
   --color-error: #FFB4AB;
   --color-on-error: #690005;
   --color-error-container: #93000A;
   --color-on-error-container: #FFDAD6;
+
+  /* Background & Canvas */
   --color-background: #141312;
   --color-on-background: #E6E1DF;
   --color-surface: #141312;
   --color-surface-dim: #0F0E0D;
   --color-surface-bright: #3B3937;
+
+  /* Structural Surfaces */
   --color-surface-container-lowest: #0F0E0D;
   --color-surface-container-low: #1D1B1A;
   --color-surface-container: #211F1E;
@@ -31,33 +47,62 @@
   --color-on-surface: #E6E1DF;
   --color-surface-variant: #4F4633;
   --color-on-surface-variant: #D3C5AC;
+
+  /* Borders & Outlines */
   --color-outline: #9B8F79;
   --color-outline-variant: #382F1E;
   --color-inverse-surface: #E6E1DF;
   --color-inverse-on-surface: #32302F;
   --color-inverse-primary: #785A00;
+  --color-shadow: #000000;
+  --color-scrim: #000000;
 
-  --font-display: "Mona Sans", sans-serif;
-  --font-headline: "Mona Sans", sans-serif;
-  --font-title: "Mona Sans", sans-serif;
-  --font-body: "Commissioner", sans-serif;
-  --font-label: "Commissioner", sans-serif;
-  --font-mono: "Red Hat Mono", monospace;
+  /* Typography — 2+1 Rule */
+  --font-display: "Mona Sans", system-ui, sans-serif;
+  --font-headline: "Mona Sans", system-ui, sans-serif;
+  --font-title: "Mona Sans", system-ui, sans-serif;
+  --font-body: "Commissioner", system-ui, sans-serif;
+  --font-label: "Commissioner", system-ui, sans-serif;
+  --font-mono: "Red Hat Mono", ui-monospace, monospace;
 
+  /* Spacing Scale */
   --spacing-gutter-xs: 4px;
   --spacing-gutter-sm: 8px;
   --spacing-gutter-md: 16px;
   --spacing-gutter-lg: 24px;
   --spacing-gutter-xl: 32px;
-  --spacing-section: 40px;
+  --spacing-section: 32px;
   --spacing-page-margin: 24px;
+
+  /* Elevation & Radius */
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
 }
 
 @layer base {
+  html,
   body {
-    background-color: #141312;
-    color: #E6E1DF;
-    font-family: "Commissioner", sans-serif;
+    background-color: var(--color-background);
+    color: var(--color-on-background);
+    font-family: var(--font-body);
+    overflow-x: hidden;
+  }
+
+  /* Optical compensation for light-on-dark typography */
+  body {
+    letter-spacing: 0.005em;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 
@@ -73,7 +118,14 @@
   vertical-align: middle;
 }
 
-/* Custom subtle scrollbars for Smoked Bronze HUD */
+/* Subtle glass surface for sticky top bar & drawers only */
+.jarvis-glass {
+  background-color: rgba(20, 19, 18, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Refined Smoked Bronze scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

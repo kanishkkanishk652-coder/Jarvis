@@ -23,6 +23,7 @@ async function check(name: string, fn: () => void | Promise<void>) {
 }
 
 const CREATED_IDS: string[] = [];
+const TEST_OWNER_ID = 'fb:test_stage3_fast_owner';
 
 function getTableCounts() {
   const db = getHandsSqliteDb();
@@ -135,12 +136,12 @@ async function runTests() {
 
     for (const sk of [ytSkill, paramDocSkill, sensitiveSkill, ambigA, ambigB, urlSkill, uiaSkill]) {
       CREATED_IDS.push(sk.id);
-      upsertSkillSync(sk, false);
+      upsertSkillSync(sk, false, TEST_OWNER_ID);
     }
 
     // 1. Exact skill match
     await check('1. Exact skill match routes locally with confidence 1.0', () => {
-      const r = routeIntent('Open Browser And YouTube');
+      const r = routeIntent('Open Browser And YouTube', undefined, { ownerId: TEST_OWNER_ID });
       assert.equal(r.routeType, 'learned_skill');
       assert.equal(r.skill?.id, ytSkill.id);
       assert.equal(r.confidence, 1);
@@ -148,7 +149,7 @@ async function runTests() {
 
     // 2. Natural-language alias match
     await check('2. Natural-language alias matches saved skill', () => {
-      const r = routeIntent('Watch YouTube');
+      const r = routeIntent('Watch YouTube', undefined, { ownerId: TEST_OWNER_ID });
       assert.equal(r.routeType, 'learned_skill');
       assert.equal(r.skill?.id, ytSkill.id);
       assert.ok(r.confidence >= 0.98);
@@ -161,7 +162,7 @@ async function runTests() {
         'Launch Chrome and go to YouTube.',
         'Start my browser and visit YouTube.',
       ]) {
-        const r = routeIntent(phrasing);
+        const r = routeIntent(phrasing, undefined, { ownerId: TEST_OWNER_ID });
         assert.equal(r.routeType, 'learned_skill', `Failed for "${phrasing}": ${r.reason}`);
         assert.equal(r.skill?.id, ytSkill.id, `Wrong skill for "${phrasing}"`);
         assert.ok(r.confidence >= 0.9, `Low confidence for "${phrasing}": ${r.confidence}`);
@@ -174,7 +175,7 @@ async function runTests() {
       let dispatchedSteps = 0;
       const out = await executeLearnedSkillFastPath({
         goal: 'Launch Chrome and go to YouTube.',
-        ownerId: 'owner-1',
+        ownerId: TEST_OWNER_ID,
         supervisor,
         capabilities: { system: true, browser: false, uia: false, vision: true },
         onAiPlannerFallback: async () => {
@@ -199,7 +200,7 @@ async function runTests() {
     await check('5. Ambiguous match returns clarification instead of guessing', async () => {
       const out = await executeLearnedSkillFastPath({
         goal: 'Export weekly summary',
-        ownerId: 'owner-1',
+        ownerId: TEST_OWNER_ID,
         supervisor,
         capabilities: { system: true, browser: false, uia: false, vision: true },
         executeBatch: async () => {
@@ -217,7 +218,7 @@ async function runTests() {
       let fallbackHit = false;
       const out = await executeLearnedSkillFastPath({
         goal: 'Compose a haiku about quantum entanglement in space',
-        ownerId: 'owner-1',
+        ownerId: TEST_OWNER_ID,
         supervisor,
         capabilities: { system: true, browser: false, uia: false, vision: true },
         onAiPlannerFallback: async () => {
@@ -366,12 +367,12 @@ async function runTests() {
       let seenAbort = false;
       const out = await executeLearnedSkillFastPath({
         goal: 'Open Browser And YouTube',
-        ownerId: 'owner-1',
+        ownerId: TEST_OWNER_ID,
         supervisor,
         capabilities: { system: true, browser: false, uia: false, vision: true },
         onCancelExecutor: async () => ({ confirmed: false, pending: true, message: 'Waiting for bridge stop' }),
         executeBatch: async (_steps, ctx) => {
-          await supervisor.cancelTask(ctx.taskId, 'owner-1', 'User pressed Stop');
+          await supervisor.cancelTask(ctx.taskId, TEST_OWNER_ID, 'User pressed Stop');
           seenAbort = Boolean(ctx.abortSignal?.aborted);
           return { ok: false, halted: true, cancelConfirmed: true, completed: 1, error: 'Stopped by user' };
         },
@@ -386,7 +387,7 @@ async function runTests() {
       let dispatched = false;
       const out = await executeLearnedSkillFastPath({
         goal: 'Submit quarterly form now',
-        ownerId: 'owner-1',
+        ownerId: TEST_OWNER_ID,
         supervisor,
         capabilities: { system: true, browser: false, uia: false, vision: true },
         executeBatch: async () => {
@@ -403,7 +404,7 @@ async function runTests() {
     await check('17. Sensitive-window response transitions task to waiting_for_approval', async () => {
       const out = await executeLearnedSkillFastPath({
         goal: 'Open Browser And YouTube',
-        ownerId: 'owner-1',
+        ownerId: TEST_OWNER_ID,
         supervisor,
         capabilities: { system: true, browser: false, uia: false, vision: true },
         executeBatch: async () => ({
@@ -421,23 +422,23 @@ async function runTests() {
     // 18. Phase 1C lifecycle + pause/resume + metrics + param suggestion
     await check('18. Phase 1C lifecycle pause/resume/complete + observability + suggestParams', () => {
       const t = supervisor.startTask({
-        ownerId: 'owner-1',
+        ownerId: TEST_OWNER_ID,
         name: 'Lifecycle Check',
         module: 'desktop-hands',
         capabilityId: 'desktop.skill.run',
         state: 'running',
         requiresExternalAck: true,
       });
-      const p = supervisor.pauseTask(t.id, 'owner-1');
+      const p = supervisor.pauseTask(t.id, TEST_OWNER_ID);
       assert.equal(p.ok, true);
       assert.equal(p.task?.paused, true);
-      const res = supervisor.resumeTask(t.id, 'owner-1');
+      const res = supervisor.resumeTask(t.id, TEST_OWNER_ID);
       assert.equal(res.ok, true);
       assert.equal(res.task?.paused, false);
-      const done = supervisor.completeTask(t.id, 'owner-1', 'ok');
+      const done = supervisor.completeTask(t.id, TEST_OWNER_ID, 'ok');
       assert.equal(done?.state, 'completed');
 
-      const metrics = getSkillFastPathMetrics();
+      const metrics = getSkillFastPathMetrics(TEST_OWNER_ID);
       assert.ok(metrics.matchAttempts >= 5);
       assert.ok(metrics.aiCallsSaved >= 1);
 
@@ -451,14 +452,14 @@ async function runTests() {
       assert.ok(!suggestions.some((s) => s.currentValue.includes('hidden123')));
     });
 
-    // 19. Existing migrated skill compatibility
-    await check('19. Existing migrated skills in data/jarvis_skills.db remain readable and routable', () => {
-      const existing = getSkillByIdSync('open-file-manager');
-      assert.ok(existing, 'Existing skill open-file-manager must remain intact');
-      const r = routeIntent('Open file manager');
+    // 19. Owner-scoped skill registry compatibility
+    await check('19. Owner-scoped skills in data/jarvis_skills.db remain readable and routable', () => {
+      const existing = getSkillByIdSync(ytSkill.id, TEST_OWNER_ID);
+      assert.ok(existing, 'Seeded owner-scoped skill must remain intact');
+      const r = routeIntent('Open Browser And YouTube', undefined, { ownerId: TEST_OWNER_ID });
       assert.equal(r.routeType, 'learned_skill');
-      assert.equal(r.skill?.id, 'open-file-manager');
-      assert.ok(listSkillsSync().length >= 4);
+      assert.equal(r.skill?.id, ytSkill.id);
+      assert.ok(listSkillsSync(undefined, TEST_OWNER_ID).length >= 7);
     });
   } finally {
     // Clean up temporary skills AND temporary execution_history entries written by test runs
@@ -467,7 +468,7 @@ async function runTests() {
       if (db) {
         db.prepare('DELETE FROM execution_history WHERE skill_id = ?').run(id);
       }
-      deleteSkillSync(id);
+      deleteSkillSync(id, TEST_OWNER_ID);
     }
   }
 

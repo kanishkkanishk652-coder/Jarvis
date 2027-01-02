@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Express, Request, Response } from 'express';
+import {
+  MAX_SESSION_COOKIE_TTL_MS,
+  signOwnerSessionCookie,
+  verifyOwnerSessionCookie,
+  verifyStudioFirebaseBearer,
+} from './server-studio-engine.ts';
 import type { SocialPlatform } from './src/types/jarvis.ts';
 import type {
   AdapterOperationName,
@@ -76,21 +82,13 @@ interface TokenStoreEnvelope {
   updatedAt: string;
 }
 
-interface CachedAuthUser {
-  uid: string;
-  email?: string;
-  expiresAt: number;
-}
-
 const g = globalThis as typeof globalThis & {
   __jarvisSocialPendingStates?: Map<string, PendingOAuthState>;
   __jarvisSocialEphemeralKey?: Buffer;
-  __jarvisSocialAuthCache?: Map<string, CachedAuthUser>;
   __jarvisSocialMemoryAccounts?: Map<string, StoredEncryptedAccount>;
 };
 
 const pendingStates = (g.__jarvisSocialPendingStates ??= new Map());
-const authVerifyCache = (g.__jarvisSocialAuthCache ??= new Map());
 const memoryAccounts = (g.__jarvisSocialMemoryAccounts ??= new Map());
 
 // ---------------------------------------------------------------------------
@@ -474,100 +472,74 @@ export function decryptTokenValueForTest(env: { iv: string; tag: string; ciphert
 }
 
 // ---------------------------------------------------------------------------
-// Authenticated User Resolution (Firebase ID token verify + HttpOnly owner cookie)
+// Authenticated User Resolution (aligned with M1 verified Firebase auth)
 // ---------------------------------------------------------------------------
-function getFirebaseWebApiKey(): string | null {
-  try {
-    const cfgPath = path.resolve('firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return null;
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: string };
-    return typeof cfg.apiKey === 'string' && cfg.apiKey.trim() ? cfg.apiKey.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email?: string } | null> {
-  const tokenHash = sha256Hex(idToken);
-  const cached = authVerifyCache.get(tokenHash);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { uid: cached.uid, email: cached.email };
-  }
-  const apiKey = getFirebaseWebApiKey();
-  if (!apiKey) return null;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-        signal: controller.signal,
-      }
-    );
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as { users?: Array<{ localId?: string; email?: string }> };
-    const user = data.users?.[0];
-    if (!user?.localId) return null;
-    authVerifyCache.set(tokenHash, {
-      uid: user.localId,
-      email: user.email,
-      expiresAt: Date.now() + TOKEN_VERIFY_CACHE_TTL_MS,
-    });
-    if (authVerifyCache.size > 500) {
-      const oldest = authVerifyCache.keys().next().value;
-      if (oldest) authVerifyCache.delete(oldest);
-    }
-    return { uid: user.localId, email: user.email };
-  } catch {
-    return null;
-  }
-}
-
 function getOrSignOwnerCookie(ownerId: string): string {
-  const { key } = getEncryptionKeyInfo();
-  const payload = Buffer.from(ownerId, 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', key).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
+  return signOwnerSessionCookie(ownerId, 'social_session', MAX_SESSION_COOKIE_TTL_MS);
 }
 
 function verifyOwnerCookie(raw: string | undefined): string | null {
-  if (!raw || !raw.includes('.')) return null;
-  const [payload, sig] = raw.split('.');
-  if (!payload || !sig) return null;
-  const { key } = getEncryptionKeyInfo();
-  const expectedSig = crypto.createHmac('sha256', key).update(payload).digest('base64url');
-  const a = Buffer.from(sig, 'utf8');
-  const b = Buffer.from(expectedSig, 'utf8');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  try {
-    return Buffer.from(payload, 'base64url').toString('utf8') || null;
-  } catch {
-    return null;
+  const payload = verifyOwnerSessionCookie(raw, 'social_session');
+  return payload?.ownerId ?? null;
+}
+
+export function clearSocialOwnerCookie(req: Request, res: Response): void {
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
+  res.clearCookie(OWNER_COOKIE_NAME, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    path: '/',
+  });
+}
+
+export async function purgeSocialAccountsForOwner(
+  ownerId: string
+): Promise<{ removedAccounts: number; revocationAttempts: number }> {
+  const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+  if (!cleanOwner.startsWith('fb:') || cleanOwner.length <= 3) {
+    return { removedAccounts: 0, revocationAttempts: 0 };
   }
+  let removedAccounts = 0;
+  let revocationAttempts = 0;
+  for (const [k, stored] of Array.from(memoryAccounts.entries())) {
+    if (stored.ownerId !== cleanOwner) continue;
+    revocationAttempts += 1;
+    try {
+      await revokeAccountToken(stored);
+    } catch {
+      // Best-effort remote revocation; always remove local encrypted credential.
+    }
+    memoryAccounts.delete(k);
+    removedAccounts += 1;
+  }
+  if (removedAccounts > 0) {
+    encryptAndPersistStore(memoryAccounts);
+  }
+  for (const [stateKey, entry] of Array.from(pendingStates.entries())) {
+    if (entry.ownerId === cleanOwner) pendingStates.delete(stateKey);
+  }
+  return { removedAccounts, revocationAttempts };
 }
 
 async function resolveAuthenticatedOwner(
   req: Request
-): Promise<{ ownerId: string; ownerKind: 'firebase' | 'session' } | null> {
+): Promise<{ ownerId: string; ownerKind: 'firebase' } | null> {
   const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
+  if (typeof authHeader === 'string' && authHeader.trim().length > 0) {
+    if (!authHeader.startsWith('Bearer ')) return null;
     const idToken = authHeader.slice(7).trim();
-    if (idToken.length > 20) {
-      const verified = await verifyFirebaseIdToken(idToken);
-      if (verified) {
-        return { ownerId: `fb:${verified.uid}`, ownerKind: 'firebase' };
-      }
-    }
-    return null;
+    if (!idToken) return null;
+    const uid = await verifyStudioFirebaseBearer(idToken);
+    if (!uid) return null;
+    return { ownerId: `fb:${uid}`, ownerKind: 'firebase' };
   }
   const cookies = parseCookies(req.headers.cookie);
   const fromCookie = verifyOwnerCookie(cookies[OWNER_COOKIE_NAME]);
   if (fromCookie) {
-    return { ownerId: fromCookie, ownerKind: fromCookie.startsWith('fb:') ? 'firebase' : 'session' };
+    return { ownerId: fromCookie, ownerKind: 'firebase' };
   }
   return null;
 }
@@ -1479,6 +1451,15 @@ export function registerSocialOAuthRoutes(
       return;
     }
     const spec = SOCIAL_OAUTH_SPECS[platformParam];
+    // Stage M3: require verified Firebase identity (anonymous sess:*/st:* cookies removed).
+    const owner = await resolveAuthenticatedOwner(req);
+    if (!owner) {
+      res.status(401).json({
+        ok: false,
+        error: 'Verified Firebase authentication is required to connect social accounts.',
+      });
+      return;
+    }
     const { missingEnvVars } = getPlatformClientCredentials(platformParam);
     if (missingEnvVars.length > 0) {
       res.status(400).json({
@@ -1489,22 +1470,10 @@ export function registerSocialOAuthRoutes(
       });
       return;
     }
-
-    // Bind flow to verified Firebase user or a freshly minted opaque HttpOnly owner session
-    let owner = await resolveAuthenticatedOwner(req);
-    if (!owner) {
-      const newSessionOwner = `sess:${crypto.randomBytes(16).toString('hex')}`;
-      owner = { ownerId: newSessionOwner, ownerKind: 'session' };
-      res.cookie(OWNER_COOKIE_NAME, getOrSignOwnerCookie(newSessionOwner), {
-        ...ownerCookieOpts,
-        maxAge: 30 * 24 * 60 * 60 * 1000,
-      });
-    } else if (owner.ownerKind === 'firebase') {
-      res.cookie(OWNER_COOKIE_NAME, getOrSignOwnerCookie(owner.ownerId), {
-        ...ownerCookieOpts,
-        maxAge: 30 * 24 * 60 * 60 * 1000,
-      });
-    }
+    res.cookie(OWNER_COOKIE_NAME, getOrSignOwnerCookie(owner.ownerId), {
+      ...ownerCookieOpts,
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
 
     const { state, nonce, codeChallenge } = createOAuthStateEntry(
       platformParam,

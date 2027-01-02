@@ -847,6 +847,45 @@ export class TaskSupervisor {
     this.abortControllers.delete(rec.id);
     this.persistTask(rec);
   }
+
+  purgeOwnerTasks(ownerId: string): { cancelledActive: number; deletedRows: number } {
+    const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+    if (!cleanOwner.startsWith('fb:') || cleanOwner.length <= 3) {
+      return { cancelledActive: 0, deletedRows: 0 };
+    }
+    let cancelledActive = 0;
+    for (const [id, rec] of Array.from(this.tasks.entries())) {
+      if (rec.ownerId !== cleanOwner) continue;
+      if (!TERMINAL_TASK_STATES.has(rec.state)) {
+        const ac = this.abortControllers.get(id);
+        if (ac) {
+          try {
+            ac.abort('Account deleted');
+          } catch {
+            // ignore
+          }
+        }
+        const handler = this.cancelHandlers.get(id);
+        if (handler) {
+          try {
+            void Promise.resolve(handler({ ...rec }, 'Account deleted')).catch(() => {});
+          } catch {
+            // ignore
+          }
+        }
+        cancelledActive += 1;
+      }
+      this.cancelHandlers.delete(id);
+      this.abortControllers.delete(id);
+      this.tasks.delete(id);
+    }
+    let deletedRows = 0;
+    if (this.db) {
+      const res = this.db.prepare('DELETE FROM jarvis_tasks WHERE owner_id = ?').run(cleanOwner);
+      deletedRows = Number((res as { changes?: number })?.changes || 0);
+    }
+    return { cancelledActive, deletedRows };
+  }
 }
 
 export const taskSupervisor = new TaskSupervisor();

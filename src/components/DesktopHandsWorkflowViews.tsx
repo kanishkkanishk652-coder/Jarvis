@@ -8,6 +8,7 @@ import {
   startBridgeRecording,
   stopBridgeRecording,
 } from '../lib/desktopHands';
+import { getWebAuthHeaders } from '../lib/firebase';
 import { cleanWorkflowStepForStorage } from '../lib/memory';
 import {
   loadWorkflowCheckpoints,
@@ -491,9 +492,11 @@ export function DesktopHandsRecordView({
     setCompiling(true);
     setError(null);
     try {
+      const compileHeaders = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/jarvis/workflows/compile', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: compileHeaders,
+        credentials: 'include',
         body: JSON.stringify({
           name: name.trim(),
           description: description.trim(),

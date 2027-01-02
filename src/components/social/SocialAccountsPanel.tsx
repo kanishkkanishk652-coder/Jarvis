@@ -14,6 +14,7 @@ import {
   requestSocialOAuthUrl,
 } from '../../lib/socialOAuth';
 import { SOCIAL_PLATFORM_META } from './socialMeta';
+import { CredentialSetupGuide } from '../ui/CredentialSetupGuide';
 
 interface SocialAccountsPanelProps {
   accounts: SocialAccount[];
@@ -285,6 +286,36 @@ export function SocialAccountsPanel({ onConnectedCountChange }: SocialAccountsPa
           </button>
         </div>
       </div>
+
+      <CredentialSetupGuide
+        title="How to configure OAuth credentials for social platforms"
+        summary="Create a developer app once, register the callback URI above, and add the client keys on the server."
+        steps={[
+          {
+            title: 'Copy the exact redirect URI above',
+            detail: 'Click Copy URI and paste it verbatim into your developer app’s OAuth Redirect URL / Callback URL setting (do not add a trailing slash).',
+            copyText: callbackUrl,
+            copyLabel: 'Copy redirect URI',
+          },
+          {
+            title: 'Create an OAuth 2.0 app on each platform',
+            detail: 'Enable only the publishing/read scopes you need on LinkedIn Developers, YouTube (Google Cloud), Meta for Developers, X Developer Portal, or TikTok Developers.',
+            linkUrl: 'https://console.cloud.google.com/apis/credentials',
+            linkLabel: 'Google Cloud Console',
+          },
+          {
+            title: 'Add Client ID & Secret to server secrets',
+            detail: 'Set <PLATFORM>_CLIENT_ID and <PLATFORM>_CLIENT_SECRET in your server environment (plus JARVIS_SOCIAL_TOKEN_SECRET so encrypted tokens persist across restarts).',
+            copyText: 'JARVIS_SOCIAL_TOKEN_SECRET=',
+            copyLabel: 'JARVIS_SOCIAL_TOKEN_SECRET=',
+          },
+          {
+            title: 'Refresh & click Connect',
+            detail: 'After restarting with those secrets set, click Refresh status below and then click Connect on the platform card to complete the official OAuth popup.',
+          },
+        ]}
+        securityNote="Never enter your social account password or raw access token in Jarvis. Tokens are encrypted with AES-256-GCM on the server and cleared immediately when you click Disconnect."
+      />
 
       {loadError && (
         <div role="alert" className="rounded-lg bg-error/10 border border-error/40 px-4 py-3 text-[12px] text-error font-body">

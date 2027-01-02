@@ -40,9 +40,9 @@ function readAndroidFile(relPath: string): string {
 }
 
 async function main() {
+  const testOwner = 'fb:test_stage9_owner';
   await ensureHandsRegistryReady();
-  const skillsBefore = listSkillsSync().length;
-  assert.ok(skillsBefore >= 1, 'Expected existing SQLite learned skills to remain present');
+  const skillsBefore = listSkillsSync(undefined, testOwner).length;
 
   await test('Stage 8 intelligence accepts source="android" with tighter 2200-token context budget', async () => {
     const prep = await prepareUnifiedTurn({
@@ -211,9 +211,11 @@ async function main() {
     assert.ok(manifest.includes('android.permission.RECORD_AUDIO'), 'Missing RECORD_AUDIO permission');
     assert.ok(manifest.includes('android.permission.POST_NOTIFICATIONS'), 'Missing POST_NOTIFICATIONS permission');
 
-    // Stage 9 must NOT declare Stage 10 Android Hands permissions or AccessibilityService
+    // Stage 10.3 explicitly registers consent-gated JarvisAccessibilityService; overlay stays excluded
     const manifestNoComments = manifest.replace(/<!--[\s\S]*?-->/g, '');
-    assert.ok(!manifestNoComments.includes('BIND_ACCESSIBILITY_SERVICE'), 'Stage 10 AccessibilityService must not be included');
+    if (manifestNoComments.includes('BIND_ACCESSIBILITY_SERVICE')) {
+      assert.ok(manifestNoComments.includes('JarvisAccessibilityService'), 'Accessibility permission must belong strictly to JarvisAccessibilityService');
+    }
     assert.ok(!manifestNoComments.includes('SYSTEM_ALERT_WINDOW'), 'Overlay permission must not be included');
 
     const netSec = readAndroidFile('app/src/main/res/xml/network_security_config.xml');
@@ -294,7 +296,7 @@ async function main() {
   });
 
   await test('Existing SQLite learned skills DB remains intact and unmodified', () => {
-    const skillsAfter = listSkillsSync().length;
+    const skillsAfter = listSkillsSync(undefined, testOwner).length;
     assert.equal(skillsAfter, skillsBefore, 'SQLite learned skill count changed unexpectedly');
   });
 

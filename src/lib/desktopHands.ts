@@ -1126,6 +1126,80 @@ export async function closeBrowserTab(
   return { ok: Boolean(res.ok && data.ok), status: data.status, error: data.error };
 }
 
+export async function openBrowserTab(
+  url: string,
+  userAuthorized: boolean
+): Promise<{
+  ok: boolean;
+  summary?: string;
+  code?: string;
+  error?: string;
+  data?: Record<string, unknown>;
+  status?: import('../types/jarvis').BrowserCdpStatus;
+}> {
+  const res = await fetch('/api/jarvis/hands/browser/tabs/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, userAuthorized }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    summary?: string;
+    code?: string;
+    error?: string;
+    data?: Record<string, unknown>;
+    status?: import('../types/jarvis').BrowserCdpStatus;
+  };
+  return {
+    ok: Boolean(res.ok && data.ok),
+    summary: data.summary,
+    code: data.code,
+    error: data.error,
+    data: data.data,
+    status: data.status,
+  };
+}
+
+export async function executeBrowserAction(step: Record<string, unknown>): Promise<{
+  ok: boolean;
+  action?: string;
+  summary?: string;
+  code?: string;
+  error?: string;
+  data?: Record<string, unknown>;
+  requiresConfirmation?: boolean;
+  safetyReason?: string;
+  status?: import('../types/jarvis').BrowserCdpStatus;
+}> {
+  const res = await fetch('/api/jarvis/hands/browser/execute', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ step }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    action?: string;
+    summary?: string;
+    code?: string;
+    error?: string;
+    data?: Record<string, unknown>;
+    requiresConfirmation?: boolean;
+    safetyReason?: string;
+    status?: import('../types/jarvis').BrowserCdpStatus;
+  };
+  return {
+    ok: Boolean(res.ok && data.ok),
+    action: data.action,
+    summary: data.summary,
+    code: data.code,
+    error: data.error,
+    data: data.data,
+    requiresConfirmation: data.requiresConfirmation,
+    safetyReason: data.safetyReason,
+    status: data.status,
+  };
+}
+
 export async function executeBrowserBatch(params: {
   steps: Array<Record<string, unknown>>;
   taskName?: string;

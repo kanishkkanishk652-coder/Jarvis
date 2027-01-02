@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type { Express, Request, Response } from 'express';
+import { isAccountScopedOwner, setRequestByokOwner } from './server-byok.ts';
 import { checkMediaBinaries, inspectMediaFile } from './server-media-engine.ts';
 import {
   buildDeterministicSubtitles,
@@ -898,6 +900,277 @@ function getOrResetOwnerUsage(ownerId: string): StudioDailyUsage {
   return fresh;
 }
 
+export function getStudioUsageForTest(ownerId: string): StudioDailyUsage | null {
+  return studioUsageByOwner.get(ownerId) ?? null;
+}
+
+export function setStudioUsageForTest(ownerId: string, usage: StudioDailyUsage): void {
+  studioUsageByOwner.set(ownerId, usage);
+}
+
+const nodeRequire = createRequire(import.meta.url);
+
+export const STUDIO_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_SESSION_COOKIE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type OwnerSessionCookieType = 'studio_session' | 'social_session';
+
+export interface OwnerSessionCookiePayload extends Record<string, unknown> {
+  typ: OwnerSessionCookieType;
+  ownerId: string;
+  iat: number;
+  exp: number;
+  epoch: number;
+  jti: string;
+}
+
+export interface OwnerSessionRevocationState {
+  ownerId: string;
+  sessionEpoch: number;
+  revokedBeforeMs: number;
+  deletedAtMs: number | null;
+  retainUntilMs: number;
+  updatedAtMs: number;
+}
+
+type SqliteDbLike = {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => {
+    get: (...params: unknown[]) => unknown;
+    run: (...params: unknown[]) => unknown;
+  };
+  close?: () => void;
+};
+
+let sessionRevocationDb: SqliteDbLike | null = null;
+let sessionRevocationDbPathLoaded = '';
+let sessionRevocationSqliteFailed = false;
+let sessionRevocationDbPathOverride: string | null = null;
+
+function resolveSessionRevocationDbPath(): string {
+  const override = sessionRevocationDbPathOverride?.trim();
+  if (override) return path.resolve(override);
+  const envPath = process.env['JARVIS_SESSION_DB_PATH']?.trim();
+  if (envPath) return path.resolve(envPath);
+  return path.resolve(process.cwd(), 'data', 'jarvis_sessions.db');
+}
+
+function resolveSessionRevocationJsonFallbackPath(): string {
+  return `${resolveSessionRevocationDbPath()}.json`;
+}
+
+export function setSessionRevocationDbPathForTest(dbPath?: string | null): void {
+  if (sessionRevocationDb && typeof sessionRevocationDb.close === 'function') {
+    try {
+      sessionRevocationDb.close();
+    } catch {
+      // ignore close errors during test teardown
+    }
+  }
+  sessionRevocationDb = null;
+  sessionRevocationDbPathLoaded = '';
+  sessionRevocationSqliteFailed = false;
+  sessionRevocationDbPathOverride = dbPath && dbPath.trim() ? dbPath.trim() : null;
+}
+
+function getSessionRevocationDb(): SqliteDbLike | null {
+  const targetPath = resolveSessionRevocationDbPath();
+  if (sessionRevocationDb && sessionRevocationDbPathLoaded === targetPath) {
+    return sessionRevocationDb;
+  }
+  if (sessionRevocationDb && sessionRevocationDbPathLoaded !== targetPath) {
+    if (typeof sessionRevocationDb.close === 'function') {
+      try {
+        sessionRevocationDb.close();
+      } catch {
+        // ignore close error
+      }
+    }
+    sessionRevocationDb = null;
+    sessionRevocationSqliteFailed = false;
+  }
+  if (sessionRevocationSqliteFailed && sessionRevocationDbPathLoaded === targetPath) {
+    return null;
+  }
+  sessionRevocationDbPathLoaded = targetPath;
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    const sqlite = nodeRequire('node:sqlite') as { DatabaseSync: new (p: string) => SqliteDbLike };
+    const db = new sqlite.DatabaseSync(targetPath);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 5000;
+      CREATE TABLE IF NOT EXISTS owner_session_revocations (
+        owner_id TEXT PRIMARY KEY,
+        session_epoch INTEGER NOT NULL DEFAULT 1,
+        revoked_before_ms INTEGER NOT NULL DEFAULT 0,
+        deleted_at_ms INTEGER,
+        retain_until_ms INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_owner_session_retain ON owner_session_revocations(retain_until_ms);
+    `);
+    sessionRevocationDb = db;
+    return db;
+  } catch {
+    sessionRevocationSqliteFailed = true;
+    return null;
+  }
+}
+
+function readJsonRevocations(): Record<string, OwnerSessionRevocationState> {
+  const filePath = resolveSessionRevocationJsonFallbackPath();
+  try {
+    if (!fs.existsSync(filePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, OwnerSessionRevocationState>;
+  } catch {
+    return {};
+  }
+}
+
+function writeJsonRevocations(map: Record<string, OwnerSessionRevocationState>): void {
+  const filePath = resolveSessionRevocationJsonFallbackPath();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+}
+
+function pruneExpiredDeletionRecordsOnStore(nowMs: number): void {
+  const db = getSessionRevocationDb();
+  if (db) {
+    try {
+      db.prepare(
+        `DELETE FROM owner_session_revocations
+         WHERE deleted_at_ms IS NOT NULL AND retain_until_ms > 0 AND retain_until_ms < ?`
+      ).run(nowMs);
+    } catch {
+      // non-fatal pruning failure
+    }
+    return;
+  }
+  const map = readJsonRevocations();
+  let changed = false;
+  for (const [k, row] of Object.entries(map)) {
+    if (row.deletedAtMs !== null && row.retainUntilMs > 0 && row.retainUntilMs < nowMs) {
+      delete map[k];
+      changed = true;
+    }
+  }
+  if (changed) writeJsonRevocations(map);
+}
+
+export function getOwnerSessionRevocationState(
+  ownerId: string,
+  nowMs = Date.now()
+): OwnerSessionRevocationState | null {
+  const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+  if (!isAccountScopedOwner(cleanOwner)) return null;
+  const db = getSessionRevocationDb();
+  if (db) {
+    const row = db
+      .prepare(
+        `SELECT owner_id, session_epoch, revoked_before_ms, deleted_at_ms, retain_until_ms, updated_at_ms
+         FROM owner_session_revocations
+         WHERE owner_id = ?`
+      )
+      .get(cleanOwner) as
+      | {
+          owner_id: string;
+          session_epoch: number;
+          revoked_before_ms: number;
+          deleted_at_ms: number | null;
+          retain_until_ms: number;
+          updated_at_ms: number;
+        }
+      | undefined;
+    if (!row) return null;
+    if (row.deleted_at_ms !== null && row.retain_until_ms > 0 && nowMs > row.retain_until_ms) {
+      pruneExpiredDeletionRecordsOnStore(nowMs);
+      return null;
+    }
+    return {
+      ownerId: row.owner_id,
+      sessionEpoch: Number(row.session_epoch) || 1,
+      revokedBeforeMs: Number(row.revoked_before_ms) || 0,
+      deletedAtMs: row.deleted_at_ms === null || row.deleted_at_ms === undefined ? null : Number(row.deleted_at_ms),
+      retainUntilMs: Number(row.retain_until_ms) || 0,
+      updatedAtMs: Number(row.updated_at_ms) || 0,
+    };
+  }
+  const map = readJsonRevocations();
+  const row = map[cleanOwner];
+  if (!row) return null;
+  if (row.deletedAtMs !== null && row.retainUntilMs > 0 && nowMs > row.retainUntilMs) {
+    pruneExpiredDeletionRecordsOnStore(nowMs);
+    return null;
+  }
+  return row;
+}
+
+export function isOwnerSessionDeleted(ownerId: string, nowMs = Date.now()): boolean {
+  const row = getOwnerSessionRevocationState(ownerId, nowMs);
+  return Boolean(row && row.deletedAtMs !== null && nowMs <= row.retainUntilMs);
+}
+
+export function revokeOwnerSessions(
+  ownerId: string,
+  options?: { deleted?: boolean; maxCookieTtlMs?: number; nowMs?: number }
+): OwnerSessionRevocationState | null {
+  const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+  if (!isAccountScopedOwner(cleanOwner)) return null;
+  const nowMs = typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) ? Math.floor(options.nowMs) : Date.now();
+  const maxCookieTtlMs =
+    typeof options?.maxCookieTtlMs === 'number' && options.maxCookieTtlMs > 0
+      ? Math.floor(options.maxCookieTtlMs)
+      : MAX_SESSION_COOKIE_TTL_MS;
+  const retainUntilMs = nowMs + maxCookieTtlMs;
+  const markDeleted = options?.deleted === true;
+
+  evictStudioTokenFromCache(null, cleanOwner);
+  pruneExpiredDeletionRecordsOnStore(nowMs);
+
+  const db = getSessionRevocationDb();
+  if (db) {
+    const existing = getOwnerSessionRevocationState(cleanOwner, nowMs);
+    const nextEpoch = (existing?.sessionEpoch ?? 1) + 1;
+    const nextRevokedBeforeMs = Math.max(existing?.revokedBeforeMs ?? 0, nowMs);
+    const nextDeletedAtMs = markDeleted ? nowMs : existing?.deletedAtMs ?? null;
+    const nextRetainUntilMs = Math.max(existing?.retainUntilMs ?? 0, retainUntilMs);
+    db.prepare(
+      `INSERT INTO owner_session_revocations (
+        owner_id, session_epoch, revoked_before_ms, deleted_at_ms, retain_until_ms, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(owner_id) DO UPDATE SET
+        session_epoch = owner_session_revocations.session_epoch + 1,
+        revoked_before_ms = MAX(owner_session_revocations.revoked_before_ms, excluded.revoked_before_ms),
+        deleted_at_ms = CASE
+          WHEN excluded.deleted_at_ms IS NOT NULL THEN excluded.deleted_at_ms
+          ELSE owner_session_revocations.deleted_at_ms
+        END,
+        retain_until_ms = MAX(owner_session_revocations.retain_until_ms, excluded.retain_until_ms),
+        updated_at_ms = excluded.updated_at_ms`
+    ).run(cleanOwner, nextEpoch, nextRevokedBeforeMs, nextDeletedAtMs, nextRetainUntilMs, nowMs);
+    return getOwnerSessionRevocationState(cleanOwner, nowMs);
+  }
+
+  const map = readJsonRevocations();
+  const existing = map[cleanOwner];
+  const next: OwnerSessionRevocationState = {
+    ownerId: cleanOwner,
+    sessionEpoch: (existing?.sessionEpoch ?? 1) + 1,
+    revokedBeforeMs: Math.max(existing?.revokedBeforeMs ?? 0, nowMs),
+    deletedAtMs: markDeleted ? nowMs : existing?.deletedAtMs ?? null,
+    retainUntilMs: Math.max(existing?.retainUntilMs ?? 0, retainUntilMs),
+    updatedAtMs: nowMs,
+  };
+  map[cleanOwner] = next;
+  writeJsonRevocations(map);
+  return next;
+}
+
 function getStudioSigningKey(): Buffer {
   const secret =
     process.env['JARVIS_SOCIAL_TOKEN_SECRET']?.trim() ||
@@ -929,6 +1202,82 @@ function verifyStudioToken<T extends Record<string, unknown>>(raw: string | unde
   } catch {
     return null;
   }
+}
+
+export function signOwnerSessionCookie(
+  ownerId: string,
+  cookieType: OwnerSessionCookieType = 'studio_session',
+  ttlMs = STUDIO_SESSION_TTL_MS,
+  options?: { nowMs?: number; epochOverride?: number; jtiOverride?: string }
+): string {
+  const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+  if (!isAccountScopedOwner(cleanOwner)) {
+    throw new Error('Verified fb:<uid> owner is required to mint a session cookie.');
+  }
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? Math.floor(options.nowMs)
+      : Date.now();
+  const rev = getOwnerSessionRevocationState(cleanOwner, nowMs);
+  const epoch =
+    typeof options?.epochOverride === 'number' && options.epochOverride >= 1
+      ? Math.floor(options.epochOverride)
+      : rev?.sessionEpoch ?? 1;
+  // Ensure fresh post-logout mints strictly advance past revokedBeforeMs even within the same millisecond.
+  const iat =
+    rev && nowMs <= rev.revokedBeforeMs && options?.nowMs === undefined
+      ? rev.revokedBeforeMs + 1
+      : nowMs;
+  const safeTtlMs = Math.max(1000, Math.min(MAX_SESSION_COOKIE_TTL_MS, Math.floor(ttlMs)));
+  const exp = nowMs + safeTtlMs;
+  const jti = options?.jtiOverride?.trim() || crypto.randomBytes(12).toString('hex');
+  return signStudioToken({
+    typ: cookieType,
+    ownerId: cleanOwner,
+    iat,
+    exp,
+    epoch,
+    jti,
+  });
+}
+
+export function verifyOwnerSessionCookie(
+  raw: string | undefined,
+  expectedType: OwnerSessionCookieType = 'studio_session',
+  nowMs = Date.now()
+): OwnerSessionCookiePayload | null {
+  const decoded = verifyStudioToken<Partial<OwnerSessionCookiePayload>>(raw);
+  if (!decoded) return null;
+  if (decoded.typ !== expectedType) return null;
+  if (typeof decoded.ownerId !== 'string' || !isAccountScopedOwner(decoded.ownerId)) return null;
+  if (typeof decoded.iat !== 'number' || !Number.isFinite(decoded.iat) || decoded.iat <= 0) return null;
+  if (typeof decoded.exp !== 'number' || !Number.isFinite(decoded.exp) || decoded.exp <= 0) return null;
+  if (typeof decoded.epoch !== 'number' || !Number.isInteger(decoded.epoch) || decoded.epoch < 1) return null;
+  if (typeof decoded.jti !== 'string' || decoded.jti.trim().length < 8) return null;
+  if (nowMs > decoded.exp || decoded.iat > decoded.exp) return null;
+  if (decoded.iat > nowMs + 60_000) return null;
+
+  const rev = getOwnerSessionRevocationState(decoded.ownerId, nowMs);
+  if (rev) {
+    if (rev.deletedAtMs !== null && nowMs <= rev.retainUntilMs) {
+      return null;
+    }
+    if (decoded.epoch !== rev.sessionEpoch) {
+      return null;
+    }
+    if (decoded.iat <= rev.revokedBeforeMs) {
+      return null;
+    }
+  }
+
+  return {
+    typ: decoded.typ,
+    ownerId: decoded.ownerId,
+    iat: decoded.iat,
+    exp: decoded.exp,
+    epoch: decoded.epoch,
+    jti: decoded.jti,
+  };
 }
 
 export function issueStudioApprovalTokenForTest(params: {
@@ -1011,12 +1360,161 @@ function parseStudioCookies(header: string | undefined): Record<string, string> 
   return out;
 }
 
-const studioTokenCache = new Map<string, { uid: string; expiresAt: number }>();
+export interface VerifiedFirebaseTokenDetails {
+  uid: string;
+  email?: string;
+  emailVerified: boolean;
+  disabled: boolean;
+  authTimeSec: number | null;
+  providerIds: string[];
+}
 
-async function verifyStudioFirebaseBearer(idToken: string): Promise<string | null> {
-  const hash = crypto.createHash('sha256').update(idToken).digest('hex');
-  const cached = studioTokenCache.get(hash);
-  if (cached && cached.expiresAt > Date.now()) return cached.uid;
+const studioTokenCache = new Map<string, VerifiedFirebaseTokenDetails & { expiresAt: number }>();
+
+function decodeJwtAuthTimeSec(idToken: string): number | null {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return null;
+    const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(payloadJson) as { auth_time?: unknown };
+    const n = Number(payload?.auth_time);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isRecentAuthTime(
+  authTimeSec: number | null | undefined,
+  maxAgeSec?: number
+): boolean {
+  const configuredMax = Number(process.env.JARVIS_REAUTH_MAX_AGE_SEC);
+  const limit =
+    typeof maxAgeSec === 'number' && Number.isFinite(maxAgeSec) && maxAgeSec > 0
+      ? Math.floor(maxAgeSec)
+      : Number.isFinite(configuredMax) && configuredMax >= 30 && configuredMax <= 3600
+        ? Math.floor(configuredMax)
+        : 300;
+  if (typeof authTimeSec !== 'number' || !Number.isFinite(authTimeSec) || authTimeSec <= 0) {
+    return false;
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (authTimeSec > nowSec + 60) return false;
+  return nowSec - authTimeSec <= limit;
+}
+
+export function evictStudioTokenFromCache(idToken?: string | null, uid?: string | null): void {
+  if (typeof idToken === 'string' && idToken.trim()) {
+    const hash = crypto.createHash('sha256').update(idToken.trim()).digest('hex');
+    studioTokenCache.delete(hash);
+  }
+  if (typeof uid === 'string' && uid.trim()) {
+    const targetUid = uid.trim().replace(/^fb:/, '');
+    for (const [k, v] of studioTokenCache) {
+      if (v.uid === targetUid) studioTokenCache.delete(k);
+    }
+  }
+}
+
+export function clearStudioOwnerCookie(req: Request, res: Response): void {
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
+  res.clearCookie(STUDIO_OWNER_COOKIE, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    path: '/',
+  });
+}
+
+export function purgeStudioJobsForOwner(ownerId: string): { removedJobs: number; failed: number } {
+  const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+  if (!cleanOwner) return { removedJobs: 0, failed: 0 };
+  let removedJobs = 0;
+  let failed = 0;
+  for (const [jobId, job] of Array.from(studioJobs.entries())) {
+    if (job.ownerId !== cleanOwner) continue;
+    try {
+      studioJobs.delete(jobId);
+      if (job.dirPath && fs.existsSync(job.dirPath)) {
+        fs.rmSync(job.dirPath, { recursive: true, force: true });
+      }
+      removedJobs += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  for (const [genId, gen] of Array.from(generationJobs.entries())) {
+    if (gen.ownerId === cleanOwner) generationJobs.delete(genId);
+  }
+  studioUsageByOwner.delete(cleanOwner);
+  return { removedJobs, failed };
+}
+
+export function isProductionRuntime(): boolean {
+  return process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
+}
+
+export function isExplicitLocalDevMode(): boolean {
+  return !isProductionRuntime() && process.env.JARVIS_DEV_ALLOW_LOCAL_BYPASS === 'true';
+}
+
+export function parsePlatformOwnerUids(): ReadonlySet<string> {
+  const raw = String(process.env.JARVIS_PLATFORM_OWNER_UIDS || '').trim();
+  const out = new Set<string>();
+  if (!raw) return out;
+  for (const part of raw.split(',')) {
+    const cleaned = part.trim().replace(/^fb:/, '');
+    if (cleaned) out.add(cleaned);
+  }
+  return out;
+}
+
+export function extractFirebaseUid(ownerId: string | undefined): string | null {
+  if (typeof ownerId !== 'string') return null;
+  if (!ownerId.startsWith('fb:') || ownerId.length <= 3) return null;
+  return ownerId.slice(3).trim() || null;
+}
+
+export function isPlatformOwner(ownerId: string | undefined): boolean {
+  const uid = extractFirebaseUid(ownerId);
+  if (!uid) return false;
+  const allowList = parsePlatformOwnerUids();
+  if (allowList.size === 0) return false; // Fail closed when unconfigured
+  return allowList.has(uid);
+}
+
+function allowUnverifiedEmailInDev(): boolean {
+  return !isProductionRuntime() && process.env.JARVIS_DEV_ALLOW_UNVERIFIED_EMAIL === 'true';
+}
+
+export function __clearStudioTokenCacheForTests(): void {
+  studioTokenCache.clear();
+}
+
+export async function verifyStudioFirebaseTokenDetails(
+  idToken: string,
+  options?: { bypassCache?: boolean }
+): Promise<VerifiedFirebaseTokenDetails | null> {
+  const cleanToken = typeof idToken === 'string' ? idToken.trim() : '';
+  if (!cleanToken) return null;
+  const hash = crypto.createHash('sha256').update(cleanToken).digest('hex');
+  if (!options?.bypassCache) {
+    const cached = studioTokenCache.get(hash);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (cached.disabled || isOwnerSessionDeleted(`fb:${cached.uid}`)) return null;
+      if (!cached.emailVerified && !allowUnverifiedEmailInDev()) return null;
+      return {
+        uid: cached.uid,
+        email: cached.email,
+        emailVerified: cached.emailVerified,
+        disabled: cached.disabled,
+        authTimeSec: cached.authTimeSec,
+        providerIds: [...cached.providerIds],
+      };
+    }
+  }
   try {
     const cfgPath = path.resolve('firebase-applet-config.json');
     if (!fs.existsSync(cfgPath)) return null;
@@ -1027,29 +1525,55 @@ async function verifyStudioFirebaseBearer(idToken: string): Promise<string | nul
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ idToken: cleanToken }),
       }
     );
     if (!resp.ok) return null;
-    const data = (await resp.json()) as { users?: Array<{ localId?: string }> };
-    const uid = data.users?.[0]?.localId ?? null;
-    if (uid) {
-      studioTokenCache.set(hash, { uid, expiresAt: Date.now() + 60_000 });
-      if (studioTokenCache.size > 500) {
-        const first = studioTokenCache.keys().next().value;
-        if (first) studioTokenCache.delete(first);
-      }
+    const data = (await resp.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        disabled?: boolean;
+        providerUserInfo?: Array<{ providerId?: string }>;
+      }>;
+    };
+    const user = data.users?.[0];
+    const uid = user?.localId ?? null;
+    const emailVerified = user?.emailVerified === true;
+    const disabled = user?.disabled === true;
+    if (!uid || disabled || isOwnerSessionDeleted(`fb:${uid}`)) return null;
+    const details: VerifiedFirebaseTokenDetails = {
+      uid,
+      email: typeof user?.email === 'string' ? user.email : undefined,
+      emailVerified,
+      disabled,
+      authTimeSec: decodeJwtAuthTimeSec(cleanToken),
+      providerIds: Array.isArray(user?.providerUserInfo)
+        ? user.providerUserInfo.map((p) => String(p.providerId || '')).filter(Boolean)
+        : [],
+    };
+    studioTokenCache.set(hash, { ...details, expiresAt: Date.now() + 60_000 });
+    if (studioTokenCache.size > 500) {
+      const first = studioTokenCache.keys().next().value;
+      if (first) studioTokenCache.delete(first);
     }
-    return uid;
+    if (!emailVerified && !allowUnverifiedEmailInDev()) return null;
+    return details;
   } catch {
     return null;
   }
 }
 
+export async function verifyStudioFirebaseBearer(idToken: string): Promise<string | null> {
+  const details = await verifyStudioFirebaseTokenDetails(idToken);
+  return details ? details.uid : null;
+}
+
 export async function resolveStudioOwner(
   req: Request,
   res?: Response,
-  createCookie = false
+  _createCookie = false
 ): Promise<{ ownerId: string; authRejected?: boolean }> {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.trim().length > 0) {
@@ -1067,36 +1591,46 @@ export async function resolveStudioOwner(
       const isHttps =
         req.secure ||
         String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
-      res.cookie(STUDIO_OWNER_COOKIE, signStudioToken({ ownerId: fbOwner }), {
-        httpOnly: true,
-        secure: isHttps,
-        sameSite: isHttps ? 'none' : 'lax',
-        path: '/',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-      });
+      res.cookie(
+        STUDIO_OWNER_COOKIE,
+        signOwnerSessionCookie(fbOwner, 'studio_session', STUDIO_SESSION_TTL_MS),
+        {
+          httpOnly: true,
+          secure: isHttps,
+          sameSite: isHttps ? 'none' : 'lax',
+          path: '/',
+          maxAge: STUDIO_SESSION_TTL_MS,
+        }
+      );
     }
     return { ownerId: fbOwner };
   }
   const cookies = parseStudioCookies(req.headers.cookie);
-  const existing = verifyStudioToken<{ ownerId?: string }>(cookies[STUDIO_OWNER_COOKIE]);
-  if (existing?.ownerId && typeof existing.ownerId === 'string') {
+  const existing = verifyOwnerSessionCookie(cookies[STUDIO_OWNER_COOKIE], 'studio_session');
+  if (existing?.ownerId && isAccountScopedOwner(existing.ownerId)) {
     return { ownerId: existing.ownerId };
   }
-  if (!createCookie || !res) {
-    return { ownerId: '' };
+  return { ownerId: '' };
+}
+
+export async function requireStudioAccountOwner(
+  req: Request,
+  res: Response
+): Promise<string | null> {
+  const owner = await resolveStudioOwner(req, res, false);
+  if (owner.authRejected) {
+    res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
+    return null;
   }
-  const created = `st:${crypto.randomBytes(16).toString('hex')}`;
-  const isHttps =
-    req.secure ||
-    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
-  res.cookie(STUDIO_OWNER_COOKIE, signStudioToken({ ownerId: created }), {
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: isHttps ? 'none' : 'lax',
-    path: '/',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
-  return { ownerId: created };
+  if (!isAccountScopedOwner(owner.ownerId) && !isExplicitLocalDevMode()) {
+    res.status(401).json({ ok: false, error: 'Verified account authentication required.' });
+    return null;
+  }
+  const resolvedOwnerId = isAccountScopedOwner(owner.ownerId) ? owner.ownerId : 'local-dev-user';
+  if (isAccountScopedOwner(resolvedOwnerId)) {
+    setRequestByokOwner(req, resolvedOwnerId);
+  }
+  return resolvedOwnerId;
 }
 
 function checkStudioRateLimit(key: string, maxPerMin = 60): boolean {
@@ -1168,18 +1702,19 @@ export function registerStudioRoutes(
   const cleanupTimer = setInterval(cleanupExpiredStudioJobs, 15 * 60 * 1000);
   if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
 
-  // 1. Provider readiness, pricing metadata & FFmpeg availability
+  // 1. Provider readiness, pricing metadata & FFmpeg availability (auth + BYOK-scoped)
   app.get('/api/studio/providers', async (req: Request, res: Response) => {
     try {
+      const ownerId = await requireStudioAccountOwner(req, res);
+      if (!ownerId) return;
       const binaries = await checkMediaBinaries();
-      const owner = await resolveStudioOwner(req);
       const limits = getStudioLimits();
-      const usage = owner.ownerId ? getOrResetOwnerUsage(owner.ownerId) : null;
+      const usage = getOrResetOwnerUsage(ownerId);
       res.json({
         ok: true,
         binaries,
-        videoProviders: getVideoProvidersStatus(),
-        voiceProviders: getVoiceProvidersStatus(),
+        videoProviders: getVideoProvidersStatus(req),
+        voiceProviders: getVoiceProvidersStatus(req),
         limits,
         dailyUsage: usage,
         costEstimatesSample: {
@@ -1214,11 +1749,8 @@ export function registerStudioRoutes(
   // 2. Cost estimate calculator (issues a short-lived server-signed approval quote token)
   app.post('/api/studio/estimate-cost', async (req: Request, res: Response) => {
     if (!guardStudioMutation(req, res, 'estimate', 30)) return;
-    const owner = await resolveStudioOwner(req, res, true);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     const provider = String(req.body?.provider || 'google_veo_31') as VideoProviderId;
     const model = String(req.body?.model || 'veo-3.1-fast-generate-001');
     const resolution = String(req.body?.resolution || '720p');
@@ -1231,7 +1763,7 @@ export function registerStudioRoutes(
         ? estimate.estimatedTotalUsd
         : limits.maxSingleJobUsd;
     const approvalToken = issueStudioApprovalTokenForTest({
-      ownerId: owner.ownerId,
+      ownerId,
       provider,
       model,
       resolution,
@@ -1244,13 +1776,15 @@ export function registerStudioRoutes(
       approvalToken,
       expiresInSec: Math.floor(STUDIO_APPROVAL_TTL_MS / 1000),
       limits,
-      dailyUsage: getOrResetOwnerUsage(owner.ownerId),
+      dailyUsage: getOrResetOwnerUsage(ownerId),
     });
   });
 
   // 3. AI Production Planner — reuses existing Jarvis AI provider router (no duplicate AI system)
   app.post('/api/studio/plan', async (req: Request, res: Response) => {
     if (!guardStudioMutation(req, res)) return;
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     const idea = String(req.body?.idea || '').trim().slice(0, 2500);
     const mode = String(req.body?.mode || 'professional') as VideoProductionMode;
     const rawPlatforms = Array.isArray(req.body?.platforms) ? req.body.platforms : ['instagram', 'youtube'];
@@ -1422,12 +1956,9 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       return;
     }
 
-    const owner = await resolveStudioOwner(req, res, true);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
-    const job = getOrCreateStudioJob(owner.ownerId, jobIdHeader || undefined);
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
+    const job = getOrCreateStudioJob(ownerId, jobIdHeader || undefined);
     if (!job) {
       res.status(404).json({ ok: false, error: 'Studio job not found for this user.' });
       return;
@@ -1493,17 +2024,14 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
   // 5. Generate storyboard keyframe reference image (paid confirmation + daily cap required)
   app.post('/api/studio/scene-image', async (req: Request, res: Response) => {
     if (!guardStudioMutation(req, res, 'scene_image', 10)) return;
-    const owner = await resolveStudioOwner(req, res, true);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     if (req.body?.confirmed !== true) {
       res.status(400).json({ ok: false, error: 'Explicit confirmation required before generating an image.' });
       return;
     }
     const limits = getStudioLimits();
-    const usage = getOrResetOwnerUsage(owner.ownerId);
+    const usage = getOrResetOwnerUsage(ownerId);
     if (usage.images >= limits.maxDailyImages) {
       res.status(429).json({
         ok: false,
@@ -1521,14 +2049,14 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       return;
     }
 
-    const job = getOrCreateStudioJob(owner.ownerId, jobId || undefined);
+    const job = getOrCreateStudioJob(ownerId, jobId || undefined);
     if (!job) {
       res.status(404).json({ ok: false, error: 'Studio job not found for this user.' });
       return;
     }
 
     try {
-      const result = await generateStoryboardImage({ prompt, aspectRatio });
+      const result = await generateStoryboardImage({ prompt, aspectRatio, req });
       usage.images += 1;
       const ext = result.mimeType.includes('jpeg') ? '.jpg' : '.png';
       const fileName = `keyframe-${Date.now()}${ext}`;
@@ -1564,11 +2092,8 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
   // 6. Generate real scene video clip (requires server-signed cost approval token + spending cap check)
   app.post('/api/studio/generate-scene', async (req: Request, res: Response) => {
     if (!guardStudioMutation(req, res, 'generate_scene', 5)) return;
-    const owner = await resolveStudioOwner(req, res, true);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     if (req.body?.confirmed !== true || req.body?.costAcknowledged !== true) {
       res.status(400).json({
         ok: false,
@@ -1601,7 +2126,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
         : 0;
     const approvalCheck = verifyStudioApprovalToken({
       token: typeof req.body?.approvalToken === 'string' ? req.body.approvalToken : undefined,
-      ownerId: owner.ownerId,
+      ownerId,
       provider,
       model,
       resolution,
@@ -1620,7 +2145,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
     }
 
     const limits = getStudioLimits();
-    const usage = getOrResetOwnerUsage(owner.ownerId);
+    const usage = getOrResetOwnerUsage(ownerId);
     if (estUsd > limits.maxSingleJobUsd) {
       res.status(403).json({
         ok: false,
@@ -1643,7 +2168,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       return;
     }
 
-    const job = getOrCreateStudioJob(owner.ownerId, studioJobId || undefined);
+    const job = getOrCreateStudioJob(ownerId, studioJobId || undefined);
     if (!job) {
       res.status(404).json({ ok: false, error: 'Studio job not found for this user.' });
       return;
@@ -1671,6 +2196,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
         resolution,
         imageBase64,
         imageMimeType,
+        req,
       });
 
       usage.videoClips += 1;
@@ -1699,7 +2225,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
         const outputUrl = `/api/studio/jobs/${encodeURIComponent(job.jobId)}/files/${encodeURIComponent(entry.fileId)}`;
         generationJobs.set(genJobId, {
           genJobId,
-          ownerId: owner.ownerId,
+          ownerId,
           studioJobId: job.jobId,
           sceneId,
           provider: handle.provider,
@@ -1735,7 +2261,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       // Async long-running operation (Veo 3.1, Runway, Luma)
       generationJobs.set(genJobId, {
         genJobId,
-        ownerId: owner.ownerId,
+        ownerId,
         studioJobId: job.jobId,
         sceneId,
         provider: handle.provider,
@@ -1776,13 +2302,10 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       res.status(400).json({ ok: false, error: 'Invalid generation job ID.' });
       return;
     }
-    const owner = await resolveStudioOwner(req);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     const rec = generationJobs.get(genJobId);
-    if (!rec || !owner.ownerId || rec.ownerId !== owner.ownerId) {
+    if (!rec || rec.ownerId !== ownerId) {
       res.status(404).json({ ok: false, error: 'Generation job not found or expired.' });
       return;
     }
@@ -1796,6 +2319,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
         provider: rec.provider,
         generationId: rec.generationId,
         operationName: rec.operationName,
+        req,
       });
       if (poll.status === 'generating') {
         res.json({ ok: true, ...rec, status: 'generating' });
@@ -1808,7 +2332,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
         return;
       }
       if (poll.videoBuffer) {
-        const job = getOrCreateStudioJob(owner.ownerId, rec.studioJobId);
+        const job = getOrCreateStudioJob(ownerId, rec.studioJobId);
         if (!job) {
           rec.status = 'failed';
           rec.error = 'Studio job ownership mismatch.';
@@ -1854,11 +2378,8 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
   // 8. Voiceover narration generation (requires confirmation + voice ethics acknowledgment + daily cap)
   app.post('/api/studio/voiceover', async (req: Request, res: Response) => {
     if (!guardStudioMutation(req, res, 'voiceover', 10)) return;
-    const owner = await resolveStudioOwner(req, res, true);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     if (req.body?.confirmed !== true || req.body?.permissionAcknowledged !== true) {
       res.status(400).json({
         ok: false,
@@ -1867,7 +2388,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       return;
     }
     const limits = getStudioLimits();
-    const usage = getOrResetOwnerUsage(owner.ownerId);
+    const usage = getOrResetOwnerUsage(ownerId);
     if (usage.voiceovers >= limits.maxDailyVoiceovers) {
       res.status(429).json({
         ok: false,
@@ -1889,14 +2410,14 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       return;
     }
 
-    const job = getOrCreateStudioJob(owner.ownerId, jobId || undefined);
+    const job = getOrCreateStudioJob(ownerId, jobId || undefined);
     if (!job) {
       res.status(404).json({ ok: false, error: 'Studio job not found for this user.' });
       return;
     }
 
     try {
-      const out = await generateVoiceoverAudio({ provider, model, voiceName, script, style });
+      const out = await generateVoiceoverAudio({ provider, model, voiceName, script, style, req });
       usage.voiceovers += 1;
       const fileName = `voiceover-${Date.now()}${out.ext}`;
       const filePath = saveBufferSafely(job.dirPath, fileName, out.buffer);
@@ -1933,7 +2454,10 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
   });
 
   // 9. Deterministic subtitles generator
-  app.post('/api/studio/subtitles', (req: Request, res: Response) => {
+  app.post('/api/studio/subtitles', async (req: Request, res: Response) => {
+    if (!guardStudioMutation(req, res, 'subtitles', 30)) return;
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     const scenes = Array.isArray(req.body?.scenes) ? req.body.scenes : [];
     const result = buildDeterministicSubtitles(scenes);
     res.json({ ok: true, ...result });
@@ -1942,11 +2466,8 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
   // 10. Deterministic FFmpeg multi-scene assembly & multi-aspect export (owner-isolated + bounded)
   app.post('/api/studio/assemble', async (req: Request, res: Response) => {
     if (!guardStudioMutation(req, res, 'assemble', 10)) return;
-    const owner = await resolveStudioOwner(req, res, true);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     if (req.body?.confirmed !== true) {
       res.status(400).json({
         ok: false,
@@ -1956,7 +2477,7 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
     }
 
     const jobId = String(req.body?.jobId || '').trim();
-    const job = getOrCreateStudioJob(owner.ownerId, jobId || undefined);
+    const job = getOrCreateStudioJob(ownerId, jobId || undefined);
     if (!job) {
       res.status(404).json({ ok: false, error: 'Studio job not found for this user.' });
       return;
@@ -2066,14 +2587,11 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       res.status(400).json({ ok: false, error: 'Invalid identifier.' });
       return;
     }
-    const owner = await resolveStudioOwner(req);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     const job = studioJobs.get(jobId);
     const entry = job?.files.get(fileId);
-    if (!job || !entry || !fs.existsSync(entry.filePath) || !owner.ownerId || job.ownerId !== owner.ownerId) {
+    if (!job || !entry || !fs.existsSync(entry.filePath) || job.ownerId !== ownerId) {
       res.status(404).json({ ok: false, error: 'Studio file not found or expired.' });
       return;
     }
@@ -2096,13 +2614,10 @@ Include one platformVariant object for EVERY platform in: ${targetPlatforms.join
       res.status(400).json({ ok: false, error: 'Invalid job ID.' });
       return;
     }
-    const owner = await resolveStudioOwner(req);
-    if (owner.authRejected) {
-      res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
-      return;
-    }
+    const ownerId = await requireStudioAccountOwner(req, res);
+    if (!ownerId) return;
     const job = studioJobs.get(jobId);
-    if (job && owner.ownerId && job.ownerId === owner.ownerId) {
+    if (job && job.ownerId === ownerId) {
       studioJobs.delete(jobId);
       try {
         fs.rmSync(job.dirPath, { recursive: true, force: true });

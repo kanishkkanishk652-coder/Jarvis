@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { getWebAuthHeaders } from '../../lib/firebase';
+import { isProtectedJarvisMediaUrl } from '../../lib/authenticatedMedia';
 import { getLocalMediaBlob } from '../../lib/mediaStorage';
 import {
   evaluateMediaCompatibility,
@@ -9,6 +11,11 @@ import {
 } from '../../lib/platformCapabilities';
 import { SOCIAL_PLATFORMS } from '../../lib/socialFoundation';
 import type { MediaAsset, MediaAssetRole, SocialPlatform } from '../../types/jarvis';
+import {
+  AuthenticatedDownloadButton,
+  AuthenticatedImage,
+  AuthenticatedVideo,
+} from './AuthenticatedMedia';
 import { formatFileSize } from './socialMeta';
 
 interface MediaIntelligencePanelProps {
@@ -138,14 +145,19 @@ export function MediaIntelligencePanel({
   // Fetch real FFmpeg / FFprobe capability status
   useEffect(() => {
     let active = true;
-    fetch('/api/media/capabilities', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((data) => {
+    void (async () => {
+      try {
+        const headers = await getWebAuthHeaders();
+        const r = await fetch('/api/media/capabilities', {
+          cache: 'no-store',
+          headers,
+          credentials: 'include',
+        });
+        const data = await r.json();
         if (!active) return;
         if (data?.binaries) setBinaries(data.binaries);
         if (data?.profileVersion) setProfileVersion(String(data.profileVersion));
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!active) return;
         setBinaries({
           ffmpegAvailable: false,
@@ -154,7 +166,8 @@ export function MediaIntelligencePanel({
           ffprobeVersion: null,
           error: err instanceof Error ? err.message : 'Unable to reach media engine endpoint.',
         });
-      });
+      }
+    })();
     return () => {
       active = false;
     };
@@ -169,7 +182,12 @@ export function MediaIntelligencePanel({
   // Cleanup ephemeral server job on unmount or new job
   const cleanupJob = async (id: string | null) => {
     if (!id) return;
-    await fetch(`/api/media/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+    const headers = await getWebAuthHeaders();
+    await fetch(`/api/media/jobs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers,
+      credentials: 'include',
+    }).catch(() => {});
   };
 
   const inspectFileBlob = async (blob: Blob, fileName: string) => {
@@ -185,13 +203,15 @@ export function MediaIntelligencePanel({
     if (jobId) void cleanupJob(jobId);
 
     try {
+      const inspectHeaders = await getWebAuthHeaders({
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': encodeURIComponent(fileName),
+        'X-Target-Platforms': selectedPlatforms.join(','),
+      });
       const res = await fetch('/api/media/inspect', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-File-Name': encodeURIComponent(fileName),
-          'X-Target-Platforms': selectedPlatforms.join(','),
-        },
+        headers: inspectHeaders,
+        credentials: 'include',
         body: blob,
       });
       const data = await res.json().catch(() => null);
@@ -223,7 +243,12 @@ export function MediaIntelligencePanel({
         if (sourceAsset.storage === 'local_indexeddb' && sourceAsset.localKey) {
           blob = await getLocalMediaBlob(sourceAsset.localKey);
         } else if (sourceAsset.downloadUrl) {
-          const r = await fetch(sourceAsset.downloadUrl);
+          const r = isProtectedJarvisMediaUrl(sourceAsset.downloadUrl)
+            ? await fetch(sourceAsset.downloadUrl, {
+                headers: await getWebAuthHeaders(),
+                credentials: 'include',
+              })
+            : await fetch(sourceAsset.downloadUrl);
           if (!r.ok) throw new Error(`Failed to fetch source video (HTTP ${r.status}).`);
           blob = await r.blob();
         }
@@ -281,9 +306,11 @@ export function MediaIntelligencePanel({
     setProcessError(null);
     setCropConfirmed(false);
     try {
+      const cropHeaders = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/media/crop-preview', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: cropHeaders,
+        credentials: 'include',
         body: JSON.stringify({
           jobId,
           targetResolution,
@@ -353,9 +380,11 @@ export function MediaIntelligencePanel({
 
     try {
       const parsedBitrate = videoBitrateKbps.trim() ? Number(videoBitrateKbps) : null;
+      const processHeaders = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/media/process', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: processHeaders,
+        credentials: 'include',
         body: JSON.stringify({
           jobId,
           confirmed: true,
@@ -408,7 +437,13 @@ export function MediaIntelligencePanel({
     try {
       const target = kind === 'thumbnail' ? processResult.thumbnail : processResult;
       if (!target) return;
-      const res = await fetch(target.downloadUrl);
+      const downloadHeaders = target.downloadUrl.startsWith('/api/')
+        ? await getWebAuthHeaders()
+        : undefined;
+      const res = await fetch(
+        target.downloadUrl,
+        downloadHeaders ? { headers: downloadHeaders, credentials: 'include' } : undefined
+      );
       if (!res.ok) throw new Error(`Failed to fetch verified output (HTTP ${res.status}).`);
       const blob = await res.blob();
       const fileName = kind === 'thumbnail' ? processResult.thumbnail!.fileName : processResult.outputFileName;
@@ -995,7 +1030,7 @@ export function MediaIntelligencePanel({
                   {processResult.verifiedInspection.durationSec?.toFixed(2)}s
                 </p>
 
-                <video
+                <AuthenticatedVideo
                   src={processResult.downloadUrl}
                   controls
                   className="w-full max-h-[280px] rounded-md bg-black object-contain"
@@ -1003,7 +1038,7 @@ export function MediaIntelligencePanel({
 
                 {processResult.thumbnail && (
                   <div className="flex flex-wrap items-center gap-3 pt-1">
-                    <img
+                    <AuthenticatedImage
                       src={processResult.thumbnail.downloadUrl}
                       alt="Extracted thumbnail"
                       className="w-28 h-20 rounded-md object-cover bg-black"
@@ -1013,13 +1048,13 @@ export function MediaIntelligencePanel({
                         Extracted thumbnail ({formatFileSize(processResult.thumbnail.sizeBytes)})
                       </p>
                       <div className="flex flex-wrap gap-2">
-                        <a
-                          href={processResult.thumbnail.downloadUrl}
-                          download={processResult.thumbnail.fileName}
+                        <AuthenticatedDownloadButton
+                          url={processResult.thumbnail.downloadUrl}
+                          fileName={processResult.thumbnail.fileName}
                           className="font-label text-[11px] font-semibold text-primary hover:underline"
                         >
                           Download thumbnail
-                        </a>
+                        </AuthenticatedDownloadButton>
                         {sourceAsset && onSaveDerivative && (
                           <button
                             type="button"
@@ -1036,16 +1071,16 @@ export function MediaIntelligencePanel({
                 )}
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <a
-                    href={processResult.downloadUrl}
-                    download={processResult.outputFileName}
+                  <AuthenticatedDownloadButton
+                    url={processResult.downloadUrl}
+                    fileName={processResult.outputFileName}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-surface-container-high border border-outline-variant font-label text-[12px] font-semibold text-on-surface hover:border-primary"
                   >
                     <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
                       download
                     </span>
                     <span>Download verified MP4</span>
-                  </a>
+                  </AuthenticatedDownloadButton>
                   {sourceAsset && onSaveDerivative && (
                     <button
                       type="button"

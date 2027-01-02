@@ -160,6 +160,11 @@ export const NATIVE_DESKTOP_EXTENDED_COMMANDS = {
   systemDiagnostics: 'jarvis_desktop_system_diagnostics',
   workerStart: 'jarvis_desktop_worker_start',
   workerStop: 'jarvis_desktop_worker_stop',
+  bridgeStatus: 'jarvis_desktop_bridge_status',
+  bridgePair: 'jarvis_desktop_bridge_pair',
+  bridgeUnpair: 'jarvis_desktop_bridge_unpair',
+  bridgeRotate: 'jarvis_desktop_bridge_rotate',
+  bridgeExecute: 'jarvis_desktop_bridge_execute',
 } as const;
 
 export type NativeControlPlaneOperation =
@@ -247,6 +252,40 @@ export interface NativeDesktopHostAdapter {
     worker?: import('./nativeIpcProtocol').NativeWorkerStatus;
     error?: string;
   }>;
+  bridgeStatus?(bridgeUrl?: string): Promise<NativeBridgeBrokerStatus>;
+  bridgePair?(bridgeUrl: string, token: string): Promise<NativeBridgePairResult>;
+  bridgeUnpair?(): Promise<{ success: boolean; error?: string | null }>;
+  bridgeRotate?(bridgeUrl: string): Promise<{ success: boolean; previousTokenValidUntil?: number | null; error?: string | null }>;
+  bridgeExecute?(
+    bridgeUrl: string,
+    endpoint: '/action' | '/actions_batch' | '/capture_screen' | '/health' | '/window_info',
+    payload?: Record<string, unknown>
+  ): Promise<NativeBridgeExecuteResult>;
+}
+
+export interface NativeBridgeBrokerStatus {
+  vaultAvailable: boolean;
+  hasToken: boolean;
+  connected: boolean;
+  bridgeUrl?: string | null;
+  bridgeVersion?: string | null;
+  os?: string | null;
+  platform?: string | null;
+  error?: string | null;
+}
+
+export interface NativeBridgePairResult {
+  success: boolean;
+  bridgeUrl: string;
+  bridgeVersion?: string | null;
+  error?: string | null;
+}
+
+export interface NativeBridgeExecuteResult {
+  ok: boolean;
+  status: number;
+  data?: Record<string, unknown> | null;
+  error?: string | null;
 }
 
 function emptyCapabilities(): ProviderCapabilities {
@@ -816,7 +855,7 @@ export class NativeDesktopProvider implements DesktopExecutionProvider {
     };
   }
 
-  public async connect(): Promise<BridgeStatus> {
+  public async connect(options?: ProviderConnectOptions): Promise<BridgeStatus> {
     if (!this.adapter || !this.adapter.isAvailable()) {
       const next = makeDisconnectedStatus(
         'native_desktop',
@@ -835,6 +874,51 @@ export class NativeDesktopProvider implements DesktopExecutionProvider {
     });
 
     try {
+      // Stage 10.3: Check persistent DPAPI bridge pairing first so native Windows app
+      // reconnects automatically without asking for or exposing the pairing token in JS.
+      const preferredUrl = options?.url?.trim() || 'http://127.0.0.1:18421';
+      if (this.adapter.bridgePair && options?.token?.trim()) {
+        const pairRes = await this.adapter.bridgePair(preferredUrl, options.token.trim());
+        if (!pairRes.success) {
+          const next = makeDisconnectedStatus(
+            'native_desktop',
+            'unauthorized',
+            pairRes.error || 'Native bridge pairing rejected.'
+          );
+          this.emitStatus(next);
+          return next;
+        }
+      }
+
+      if (this.adapter.bridgeStatus) {
+        const bridge = await this.adapter.bridgeStatus(preferredUrl);
+        if (bridge.hasToken && bridge.connected) {
+          const next: BridgeStatus = {
+            connected: true,
+            authorized: true,
+            state: 'connected',
+            providerKind: 'native_desktop',
+            environment: 'native_desktop',
+            tokenMode: 'persistent',
+            persistentToken: true,
+            platform: bridge.platform || bridge.os || 'windows',
+            version: bridge.bridgeVersion || undefined,
+            halted: false,
+            wsConnected: false,
+            capabilities: {
+              ...emptyCapabilities(),
+              batch: true,
+              hybrid: true,
+              tokenRotation: true,
+              screenCapture: true,
+            },
+            checkedAt: Date.now(),
+          };
+          this.emitStatus(next);
+          return next;
+        }
+      }
+
       const health = await this.adapter.health();
       if (!health.ready || !health.authorized) {
         const next = makeDisconnectedStatus(

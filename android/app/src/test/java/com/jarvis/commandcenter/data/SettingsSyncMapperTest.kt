@@ -33,7 +33,7 @@ class SettingsSyncMapperTest {
         assertEquals("jarvis", parsed.persona)
         assertEquals("Zephyr", parsed.voiceName)
         assertEquals("Whisper Mode", parsed.captureMode)
-        assertEquals("en-US", parsed.language)
+        assertEquals("en-IN", parsed.language)
         assertEquals("witty", parsed.humorStyle)
         assertEquals(72, parsed.micSensitivity)
         assertEquals(true, parsed.focusShield)

@@ -136,13 +136,18 @@ fun DevicesScreen(
 
         items(state.devices, key = { it.deviceId }) { dev ->
             val isSelf = dev.deviceId == state.thisDeviceId
+            val isFocused = dev.deviceId == state.focusedDeviceId
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),
                 colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceCard),
                 border = BorderStroke(
-                    1.dp,
-                    if (isSelf) JarvisColors.PrimaryGold.copy(alpha = 0.5f) else JarvisColors.OutlineHairline
+                    if (isFocused) 2.dp else 1.dp,
+                    when {
+                        isFocused -> JarvisColors.PrimaryGold
+                        isSelf -> JarvisColors.PrimaryGold.copy(alpha = 0.5f)
+                        else -> JarvisColors.OutlineHairline
+                    }
                 )
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

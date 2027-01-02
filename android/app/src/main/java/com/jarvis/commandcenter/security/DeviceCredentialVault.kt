@@ -5,7 +5,17 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.jarvis.commandcenter.config.JarvisConfig
+import java.security.MessageDigest
 import java.util.UUID
+
+interface PushTokenVaultPort {
+    fun saveFcmToken(token: String)
+    fun readFcmToken(): String?
+    fun markFcmTokenSynced(ownerUid: String, deviceId: String, tokenHash: String)
+    fun isFcmTokenSynced(ownerUid: String, deviceId: String, tokenHash: String): Boolean
+    fun clearFcmSyncState()
+    fun clearAllFcmState()
+}
 
 data class VaultDiagnostics(
     val available: Boolean,
@@ -25,7 +35,7 @@ data class VaultDiagnostics(
  * Fails closed if hardware/OS keystore initialization fails; never falls back to
  * plaintext SharedPreferences, WebView storage, Firestore, or logs.
  */
-class DeviceCredentialVault(context: Context) : CredentialVaultPort {
+class DeviceCredentialVault(context: Context) : CredentialVaultPort, PushTokenVaultPort {
 
     private val appContext = context.applicationContext
     private val lock = Any()
@@ -78,6 +88,10 @@ class DeviceCredentialVault(context: Context) : CredentialVaultPort {
             prefs.edit()
                 .remove(KEY_DEVICE_CREDENTIAL)
                 .remove(KEY_DEVICE_ID)
+                .remove(KEY_FCM_TOKEN)
+                .remove(KEY_FCM_SYNCED_OWNER)
+                .remove(KEY_FCM_SYNCED_DEVICE_ID)
+                .remove(KEY_FCM_SYNCED_HASH)
                 .putString(KEY_OWNER_UID, ownerUid)
                 .putString(KEY_REVOKED_FOR_OWNER, ownerUid)
                 .putString(KEY_REVOKED_DEVICE_ID, revokedDeviceId.orEmpty())
@@ -93,6 +107,9 @@ class DeviceCredentialVault(context: Context) : CredentialVaultPort {
                 .remove(KEY_DEVICE_CREDENTIAL)
                 .remove(KEY_REVOKED_FOR_OWNER)
                 .remove(KEY_REVOKED_DEVICE_ID)
+                .remove(KEY_FCM_SYNCED_OWNER)
+                .remove(KEY_FCM_SYNCED_DEVICE_ID)
+                .remove(KEY_FCM_SYNCED_HASH)
                 .putString(KEY_OWNER_UID, ownerUid)
                 .putString(KEY_DEVICE_ID, newId)
                 .apply()
@@ -117,7 +134,11 @@ class DeviceCredentialVault(context: Context) : CredentialVaultPort {
                 .putString(KEY_OWNER_UID, ownerUid)
                 .putString(KEY_DEVICE_ID, newId)
             if (existingOwner != null && existingOwner != ownerUid) {
-                editor.remove(KEY_REVOKED_FOR_OWNER).remove(KEY_REVOKED_DEVICE_ID)
+                editor.remove(KEY_REVOKED_FOR_OWNER)
+                    .remove(KEY_REVOKED_DEVICE_ID)
+                    .remove(KEY_FCM_SYNCED_OWNER)
+                    .remove(KEY_FCM_SYNCED_DEVICE_ID)
+                    .remove(KEY_FCM_SYNCED_HASH)
             }
             editor.apply()
             return newId
@@ -157,6 +178,62 @@ class DeviceCredentialVault(context: Context) : CredentialVaultPort {
     override fun clearDeviceCredential() {
         synchronized(lock) {
             encryptedPrefs?.edit()?.remove(KEY_DEVICE_CREDENTIAL)?.apply()
+        }
+    }
+
+    override fun saveFcmToken(token: String) {
+        val clean = token.trim()
+        if (clean.isEmpty()) return
+        synchronized(lock) {
+            encryptedPrefs?.edit()?.putString(KEY_FCM_TOKEN, clean)?.apply()
+        }
+    }
+
+    override fun readFcmToken(): String? {
+        synchronized(lock) {
+            return encryptedPrefs?.getString(KEY_FCM_TOKEN, null)?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    override fun markFcmTokenSynced(ownerUid: String, deviceId: String, tokenHash: String) {
+        if (ownerUid.isBlank() || deviceId.isBlank() || tokenHash.isBlank()) return
+        synchronized(lock) {
+            encryptedPrefs?.edit()
+                ?.putString(KEY_FCM_SYNCED_OWNER, ownerUid)
+                ?.putString(KEY_FCM_SYNCED_DEVICE_ID, deviceId)
+                ?.putString(KEY_FCM_SYNCED_HASH, tokenHash)
+                ?.apply()
+        }
+    }
+
+    override fun isFcmTokenSynced(ownerUid: String, deviceId: String, tokenHash: String): Boolean {
+        if (ownerUid.isBlank() || deviceId.isBlank() || tokenHash.isBlank()) return false
+        synchronized(lock) {
+            val prefs = encryptedPrefs ?: return false
+            return prefs.getString(KEY_FCM_SYNCED_OWNER, null) == ownerUid &&
+                prefs.getString(KEY_FCM_SYNCED_DEVICE_ID, null) == deviceId &&
+                prefs.getString(KEY_FCM_SYNCED_HASH, null) == tokenHash
+        }
+    }
+
+    override fun clearFcmSyncState() {
+        synchronized(lock) {
+            encryptedPrefs?.edit()
+                ?.remove(KEY_FCM_SYNCED_OWNER)
+                ?.remove(KEY_FCM_SYNCED_DEVICE_ID)
+                ?.remove(KEY_FCM_SYNCED_HASH)
+                ?.apply()
+        }
+    }
+
+    override fun clearAllFcmState() {
+        synchronized(lock) {
+            encryptedPrefs?.edit()
+                ?.remove(KEY_FCM_TOKEN)
+                ?.remove(KEY_FCM_SYNCED_OWNER)
+                ?.remove(KEY_FCM_SYNCED_DEVICE_ID)
+                ?.remove(KEY_FCM_SYNCED_HASH)
+                ?.apply()
         }
     }
 
@@ -225,6 +302,15 @@ class DeviceCredentialVault(context: Context) : CredentialVaultPort {
         private const val KEY_SERVER_BASE_URL = "server_base_url"
         private const val KEY_REVOKED_FOR_OWNER = "revoked_for_owner_uid"
         private const val KEY_REVOKED_DEVICE_ID = "revoked_device_id"
+        private const val KEY_FCM_TOKEN = "fcm_registration_token"
+        private const val KEY_FCM_SYNCED_OWNER = "fcm_synced_owner_uid"
+        private const val KEY_FCM_SYNCED_DEVICE_ID = "fcm_synced_device_id"
+        private const val KEY_FCM_SYNCED_HASH = "fcm_synced_token_hash"
+
+        fun sha256Hex(value: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(value.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
 
         fun newAndroidDeviceId(): String =
             "android_${UUID.randomUUID().toString().replace("-", "").take(16)}"

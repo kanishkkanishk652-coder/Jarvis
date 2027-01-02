@@ -1,0 +1,46 @@
+[
+  {
+    "backupId": "bak_a3340052352a",
+    "planId": "p1",
+    "ownerId": "fb:stage105_owner_a",
+    "filePath": "/tmp/jarvis-admin-105-WKXeU8/example.ts",
+    "backupPath": "/app/applet/data/backend_backups/bak_a3340052352a_example.ts.bak",
+    "existedBefore": true,
+    "isSensitiveOperation": false,
+    "appliedAtMs": 1798706996481,
+    "rolledBackAtMs": 1798706996482
+  },
+  {
+    "backupId": "bak_7497e9e12c39",
+    "planId": "p1",
+    "ownerId": "fb:stage105_owner_a",
+    "filePath": "/tmp/jarvis-admin-105-zgDtVB/example.ts",
+    "backupPath": "/app/applet/data/backend_backups/bak_7497e9e12c39_example.ts.bak",
+    "existedBefore": true,
+    "isSensitiveOperation": false,
+    "appliedAtMs": 1798707024274,
+    "rolledBackAtMs": 1798707024275
+  },
+  {
+    "backupId": "bak_d839cce09d23",
+    "planId": "p1",
+    "ownerId": "fb:stage105_owner_a",
+    "filePath": "/tmp/jarvis-admin-105-Xv3pwE/example.ts",
+    "backupPath": "/app/applet/data/backend_backups/bak_d839cce09d23_example.ts.bak",
+    "existedBefore": true,
+    "isSensitiveOperation": false,
+    "appliedAtMs": 1798707856882,
+    "rolledBackAtMs": 1798707856883
+  },
+  {
+    "backupId": "bak_a830d1d42890",
+    "planId": "p1",
+    "ownerId": "fb:stage105_owner_a",
+    "filePath": "/tmp/jarvis-admin-105-uWTgpZ/example.ts",
+    "backupPath": "/app/applet/data/backend_backups/bak_a830d1d42890_example.ts.bak",
+    "existedBefore": true,
+    "isSensitiveOperation": false,
+    "appliedAtMs": 1798877356477,
+    "rolledBackAtMs": 1798877356478
+  }
+]

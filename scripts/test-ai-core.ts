@@ -453,38 +453,46 @@ async function runTests() {
   // 17. Saved workflow execution without AI (0 AI calls) + local instant reply
   await check('17. Saved workflow routes with 0 AI calls & local time query works offline', async () => {
     await ensureHandsRegistryReady();
-    upsertSkillSync({
-      id: 'unit-test-morning-notes',
-      name: 'Morning Notes Test',
-      triggers: ['open my morning notes test'],
-      aliases: [],
-      description: 'Test skill',
-      appRequirements: ['notepad'],
-      variables: [],
-      strategy: 'direct',
-      steps: [{ id: 's1', mode: 'system', action: 'open_application', app: 'notepad', targetLabel: 'Open Notepad' }],
-      dependencies: [],
-      expectedResults: ['Notepad open'],
-      verificationConditions: [],
-      timeoutMs: 10000,
-      retryPolicy: { maxRetries: 1, backoffMs: 500 },
-      permissions: ['system'],
-      version: 1,
-      source: 'manual',
-      compiledCacheKey: 'unit-test-key',
-      coordinateDependent: false,
-      useCount: 0,
-      runCount: 0,
-      successCount: 0,
-      failureCount: 0,
-      avgDurationMs: 0,
-      createdAtMs: Date.now(),
-      updatedAtMs: Date.now(),
-    });
-    const routed = routeIntent('open my morning notes test');
-    assert.equal(routed.routeType, 'learned_skill');
-    assert.equal(routed.skill?.id, 'unit-test-morning-notes');
-    deleteSkillSync('unit-test-morning-notes');
+    const testOwnerId = 'fb:test_ai_core_owner';
+    try {
+      upsertSkillSync(
+        {
+          id: 'unit-test-morning-notes',
+          name: 'Morning Notes Test',
+          triggers: ['open my morning notes test'],
+          aliases: [],
+          description: 'Test skill',
+          appRequirements: ['notepad'],
+          variables: [],
+          strategy: 'direct',
+          steps: [{ id: 's1', mode: 'system', action: 'open_application', app: 'notepad', targetLabel: 'Open Notepad' }],
+          dependencies: [],
+          expectedResults: ['Notepad open'],
+          verificationConditions: [],
+          timeoutMs: 10000,
+          retryPolicy: { maxRetries: 1, backoffMs: 500 },
+          permissions: ['system'],
+          version: 1,
+          source: 'manual',
+          compiledCacheKey: 'unit-test-key',
+          coordinateDependent: false,
+          useCount: 0,
+          runCount: 0,
+          successCount: 0,
+          failureCount: 0,
+          avgDurationMs: 0,
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        },
+        false,
+        testOwnerId
+      );
+      const routed = routeIntent('open my morning notes test', undefined, { ownerId: testOwnerId });
+      assert.equal(routed.routeType, 'learned_skill');
+      assert.equal(routed.skill?.id, 'unit-test-morning-notes');
+    } finally {
+      deleteSkillSync('unit-test-morning-notes', testOwnerId);
+    }
 
     assert.ok(tryLocalInstantReply('what is the time?', 'Asia/Kolkata')?.includes('Asia/Kolkata'));
     assert.equal(classifyTaskRoute('what is the time?'), 'simple_local');

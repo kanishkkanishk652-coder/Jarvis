@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getShortTimezoneLabel, sanitizeSearchCitations } from '../lib/location';
 import type { LiveVoiceStatus } from '../lib/useJarvisLive';
-import type { ChatMessage, LocationPrefs } from '../types/jarvis';
+import type { ChatMessage, JarvisLanguageCode, LocationPrefs } from '../types/jarvis';
 import { NeuralSphereCanvas } from './NeuralSphereCanvas';
 
 interface NeuralCorePanelProps {
@@ -12,6 +12,8 @@ interface NeuralCorePanelProps {
   liveVoiceMode?: 'gemini' | 'universal';
   assistantName?: string;
   speechLang?: string;
+  language?: JarvisLanguageCode;
+  onChangeLanguage?: (language: JarvisLanguageCode) => void;
   liveUserDraft: string;
   liveAssistantDraft: string;
   screenSharing: boolean;
@@ -64,7 +66,9 @@ export function NeuralCorePanel({
   liveStatus,
   liveVoiceMode = 'gemini',
   assistantName = 'Jarvis',
-  speechLang = 'en-US',
+  speechLang = 'en-IN',
+  language = 'en-IN',
+  onChangeLanguage,
   liveUserDraft,
   liveAssistantDraft,
   screenSharing,
@@ -154,7 +158,7 @@ export function NeuralCorePanel({
         }
         const rec = new SpeechRec();
         recognitionRef.current = rec;
-        rec.lang = speechLang || 'en-US';
+        rec.lang = speechLang || 'en-IN';
         rec.interimResults = true;
         setDictating(true);
         latestTranscriptRef.current = '';
@@ -497,22 +501,59 @@ export function NeuralCorePanel({
         ) : (
           <span />
         )}
-        {webSearchReady && webSearchChecked && (
-          <span className="inline-flex items-center gap-1 text-secondary whitespace-nowrap shrink-0">
-            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
-              language
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onChangeLanguage && (
+            <div
+              role="group"
+              aria-label="Assistant language"
+              className="inline-flex items-center rounded-lg bg-surface-container border border-outline-variant p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={language !== 'hi-IN' && language.startsWith('en-')}
+                onClick={() => onChangeLanguage('en-IN')}
+                title="English (India · en-IN)"
+                className={`px-2.5 py-1 rounded-md font-label text-[11px] font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-primary ${
+                  language !== 'hi-IN' && language.startsWith('en-')
+                    ? 'bg-surface-container-highest text-primary'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                aria-pressed={language === 'hi-IN'}
+                onClick={() => onChangeLanguage('hi-IN')}
+                title="Hindi (Devanagari · hi-IN)"
+                lang="hi"
+                className={`px-2.5 py-1 rounded-md font-label text-[11px] font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-primary ${
+                  language === 'hi-IN'
+                    ? 'bg-surface-container-highest text-primary'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                हिन्दी
+              </button>
+            </div>
+          )}
+          {webSearchReady && webSearchChecked && (
+            <span className="inline-flex items-center gap-1 text-secondary whitespace-nowrap shrink-0">
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                language
+              </span>
+              <span>
+                {webSearchProvider === 'tavily'
+                  ? 'Tavily Search ready'
+                  : webSearchProvider === 'serper'
+                    ? 'Serper Search ready'
+                    : webSearchProvider === 'openrouter_online'
+                      ? 'OpenRouter Web ready'
+                      : 'Google Search grounded'}
+              </span>
             </span>
-            <span>
-              {webSearchProvider === 'tavily'
-                ? 'Tavily Search ready'
-                : webSearchProvider === 'serper'
-                  ? 'Serper Search ready'
-                  : webSearchProvider === 'openrouter_online'
-                    ? 'OpenRouter Web ready'
-                    : 'Google Search grounded'}
-            </span>
-          </span>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Live Voice Transcript & AI Chat Box */}
@@ -755,9 +796,14 @@ export function NeuralCorePanel({
             <input
               id="command-input"
               type="text"
+              lang={language === 'hi-IN' ? 'hi' : speechLang}
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              placeholder="Type or tap mic to speak..."
+              placeholder={
+                language === 'hi-IN'
+                  ? 'संदेश लिखें या बोलने के लिए माइक दबाएं...'
+                  : 'Type or tap mic to speak...'
+              }
               className="w-full rounded-full bg-surface-container-low border border-outline-variant px-4 py-2 font-body text-[14px] leading-[20px] text-on-surface placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
             />
           </label>

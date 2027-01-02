@@ -19,6 +19,8 @@ import {
   formatActionLabel,
   formatModeLabel,
   formatPlatformLabel,
+  getBrowserCdpStatus,
+  getPerceptionStatus,
   hasCoordinates,
   hybridStepToAction,
   isExecutableLocalVisionStep,
@@ -37,8 +39,15 @@ import {
   type BridgeActionResult,
   type SuggestedSkillParameter,
 } from '../lib/desktopHands';
-import { DesktopExecutionProviderManager } from '../lib/desktopExecutionProvider';
-import { auth } from '../lib/firebase';
+import {
+  DesktopExecutionProviderManager,
+  type BridgeStatus,
+} from '../lib/desktopExecutionProvider';
+import {
+  computeDesktopAdvertisedCapabilities,
+  executeDesktopCloudTask,
+} from '../lib/desktopCloudTasks';
+import { auth, getWebAuthHeaders } from '../lib/firebase';
 import {
   CloudTaskReceiver,
   ControlPlaneApiError,
@@ -48,7 +57,7 @@ import {
   type CloudTaskTransport,
 } from '../lib/controlPlaneClient';
 import { createTauriNativeAdapter } from '../lib/tauriNativeAdapter';
-import type { CloudTaskRecord, DeviceCapability } from '../types/controlPlane';
+import type { CloudTaskRecord } from '../types/controlPlane';
 import { loadWorkflowCheckpoints } from '../lib/workflowCheckpoints';
 import type {
   AmbiguousSkillCandidate,
@@ -119,6 +128,7 @@ interface DesktopHandsPanelProps {
   controlSignal?: DesktopControlSignal | null;
   onBridgeConnectionChange?: (connected: boolean) => void;
   onTaskLifecycleEvent?: (event: DesktopTaskLifecycleEvent) => void;
+  hideEmbeddedDevicesBar?: boolean;
 }
 
 type SetupOsTab = 'windows' | 'mac' | 'terminal';
@@ -213,6 +223,7 @@ export function DesktopHandsPanel({
   controlSignal,
   onBridgeConnectionChange,
   onTaskLifecycleEvent,
+  hideEmbeddedDevicesBar = false,
 }: DesktopHandsPanelProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mode, setMode] = useState<DesktopHandsMode>('hands');
@@ -355,6 +366,9 @@ export function DesktopHandsPanel({
   const cloudReceiverRef = useRef<CloudTaskReceiver | null>(null);
   const cloudDeviceCredRef = useRef<string | null>(null);
   const cloudDeviceIdRef = useRef<string>('win-desktop-bridge');
+  const lastBridgeStatusRef = useRef<BridgeStatus | null>(null);
+  const nativeAvailableRef = useRef<boolean>(false);
+  const perceptionAvailableRef = useRef<boolean>(false);
   const pendingCloudApprovalRef = useRef<((approved: boolean) => void) | null>(null);
   const [pendingCloudApproval, setPendingCloudApproval] = useState<CloudTaskRecord | null>(null);
   const hybridQueueRef = useRef<{
@@ -667,6 +681,21 @@ export function DesktopHandsPanel({
     };
   }, [clearTimersAndAbort]);
 
+  // Keep advertised control-plane capabilities aligned with live Browser CDP connection state.
+  useEffect(() => {
+    const receiver = cloudReceiverRef.current;
+    const bridgeStatus = lastBridgeStatusRef.current;
+    if (!receiver || !bridgeStatus || !bridgeConnectedRef.current) return;
+    const caps = computeDesktopAdvertisedCapabilities({
+      bridgeStatus,
+      nativeAvailable: nativeAvailableRef.current,
+      browserCdpConnected: Boolean(browserCdpStatus?.connected),
+      browserCdpAuthorized: Boolean(browserCdpStatus?.authorized),
+      perceptionAvailable: perceptionAvailableRef.current,
+    });
+    receiver.setCapabilities(caps);
+  }, [browserCdpStatus]);
+
   // Escape key kill switch when active
   useEffect(() => {
     if (!canStop) return;
@@ -831,6 +860,7 @@ export function DesktopHandsPanel({
         bridgeSupportsHybridRef.current = supportsHybrid;
         setBridgeModes(status.capabilities.modes);
         bridgeModesRef.current = status.capabilities.modes;
+        lastBridgeStatusRef.current = status;
         setBridgeSupportsRecording(status.capabilities.recording);
         setBridgeVersion(status.version);
         setBridgeGlobalEsc(status.capabilities.globalEsc);
@@ -889,17 +919,33 @@ export function DesktopHandsPanel({
             try {
               const deviceId = cloudDeviceIdRef.current;
               const isWindows = (status.platform || '').toLowerCase().includes('win');
-              const caps: DeviceCapability[] = [
-                'ui.control',
-                'desktop.input',
-                'desktop.screen_preview',
-                'task.approval_local',
-              ];
               const nativeAdapter = createTauriNativeAdapter();
+              const nativeAvailable = nativeAdapter.isAvailable();
+              nativeAvailableRef.current = nativeAvailable;
+
+              const [liveBrowserStatus, livePerceptionStatus] = await Promise.all([
+                getBrowserCdpStatus().catch(() => null),
+                getPerceptionStatus().catch(() => null),
+              ]);
+              if (liveBrowserStatus && mountedRef.current) {
+                setBrowserCdpStatus(liveBrowserStatus);
+                browserCdpStatusRef.current = liveBrowserStatus;
+              }
+              const effectiveBrowser = liveBrowserStatus ?? browserCdpStatusRef.current;
+              const perceptionAvailable = Boolean(livePerceptionStatus);
+              perceptionAvailableRef.current = perceptionAvailable;
+
+              const caps = computeDesktopAdvertisedCapabilities({
+                bridgeStatus: status,
+                nativeAvailable,
+                browserCdpConnected: Boolean(effectiveBrowser?.connected),
+                browserCdpAuthorized: Boolean(effectiveBrowser?.authorized),
+                perceptionAvailable,
+              });
               let transport: CloudTaskTransport | undefined;
               let credential = '';
 
-              if (nativeAdapter.isAvailable()) {
+              if (nativeAvailable) {
                 // Fail closed if native DPAPI secure storage is unavailable (never fall back to JS memory).
                 const vaultStatus = await nativeAdapter.getVaultStatus?.(deviceId);
                 if (!vaultStatus?.available) {
@@ -994,6 +1040,7 @@ export function DesktopHandsPanel({
               const receiver = new CloudTaskReceiver({
                 deviceId,
                 deviceCredential: credential,
+                capabilities: caps,
                 transport,
                 pollIntervalMs: 5_000,
                 maxBackoffMs: 30_000,
@@ -1006,43 +1053,26 @@ export function DesktopHandsPanel({
                     pendingCloudApprovalRef.current = resolve;
                     setPendingCloudApproval(task);
                   }),
-                runLocalTask: async (task, signal) => {
-                  const pm = providerManagerRef.current;
-                  if (!pm || !bridgeConnectedRef.current) {
-                    return { ok: false, summary: 'Local bridge disconnected.', error: 'Bridge unavailable.' };
-                  }
-                  if (signal.aborted) {
-                    return { ok: false, summary: 'Cancelled before execution.', error: 'Aborted.' };
-                  }
-                  if (task.taskType === 'task.status_ping' || task.taskType === 'windows.health_check') {
-                    return {
-                      ok: true,
-                      summary: `Connected (${status.platform || 'desktop'}, v${status.version || '?'}).`,
-                    };
-                  }
-                  if (task.taskType === 'desktop.capture_preview') {
-                    const cap = await pm.execute({ type: 'capture_screen', taskId: task.taskId });
-                    return {
-                      ok: cap.ok,
-                      summary: cap.ok ? 'Captured desktop preview.' : cap.error || 'Preview failed.',
-                      error: cap.error,
-                    };
-                  }
-                  if (task.taskType === 'desktop.action_batch') {
-                    const actions = Array.isArray(task.payload?.actions)
-                      ? (task.payload.actions as DesktopHandsAction[])
-                      : [];
-                    const execRes = await pm.execute({ type: 'actions_batch', actions, taskId: task.taskId });
-                    return {
-                      ok: execRes.ok,
-                      summary: execRes.ok ? `Executed ${actions.length} approved action(s).` : execRes.error || 'Batch failed.',
-                      error: execRes.error,
-                    };
+                runLocalTask: async (task, signal, reportProgress) => {
+                  const outcome = await executeDesktopCloudTask({
+                    task,
+                    signal,
+                    bridgeConnected: bridgeConnectedRef.current,
+                    bridgePlatform: bridgePlatformRef.current || status.platform,
+                    bridgeVersion: status.version,
+                    bridgeModes: bridgeModesRef.current,
+                    providerManager: providerManagerRef.current,
+                    nativeAdapter,
+                    reportProgress,
+                  });
+                  if (outcome.updatedBrowserStatus && mountedRef.current) {
+                    setBrowserCdpStatus(outcome.updatedBrowserStatus);
+                    browserCdpStatusRef.current = outcome.updatedBrowserStatus;
                   }
                   return {
-                    ok: false,
-                    summary: `Task type ${task.taskType} requires a dedicated local handler.`,
-                    error: 'Unsupported on current panel receiver.',
+                    ok: outcome.ok,
+                    summary: outcome.summary,
+                    error: outcome.error,
                   };
                 },
               });
@@ -1221,6 +1251,8 @@ export function DesktopHandsPanel({
     bridgeSupportsHybridRef.current = false;
     setBridgeModes(null);
     bridgeModesRef.current = null;
+    lastBridgeStatusRef.current = null;
+    perceptionAvailableRef.current = false;
     cloudReceiverRef.current?.stop();
     cloudReceiverRef.current = null;
     if (pendingCloudApprovalRef.current) {
@@ -2756,9 +2788,11 @@ export function DesktopHandsPanel({
         abortRef.current = controller;
 
         try {
+          const verifyHeaders = await getWebAuthHeaders({ 'Content-Type': 'application/json' });
           const res = await fetch('/api/jarvis/workflows/verify-step', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: verifyHeaders,
+            credentials: 'include',
             signal: controller.signal,
             body: JSON.stringify({
               workflowName: workflow.name,
@@ -3782,7 +3816,7 @@ export function DesktopHandsPanel({
         </div>
       </div>
 
-      <CloudDevicesBar />
+      {!hideEmbeddedDevicesBar && <CloudDevicesBar />}
 
       {!collapsed && mode === 'record' && (
         <DesktopHandsRecordView

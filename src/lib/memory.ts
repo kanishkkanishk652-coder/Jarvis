@@ -300,6 +300,18 @@ export function writeCachedMemories(uid: string, memories: UserMemory[]): void {
   }
 }
 
+export function clearCachedMemoryData(uid: string): void {
+  if (typeof window === 'undefined') return;
+  const suffix = safeUidSuffix(uid);
+  try {
+    window.localStorage.removeItem(`jarvis_memories_cache_v1_${suffix}`);
+    window.localStorage.removeItem(`jarvis_workflows_cache_v1_${suffix}`);
+    window.localStorage.removeItem(`jarvis_memory_paused_v1_${suffix}`);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function readCachedWorkflows(uid: string): SavedWorkflow[] {
   if (typeof window === 'undefined') return [];
   try {

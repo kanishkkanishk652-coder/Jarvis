@@ -7,6 +7,8 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type { Express, Request, Response } from 'express';
+import { isAccountScopedOwner, setRequestByokOwner } from './server-byok.ts';
+import { isExplicitLocalDevMode, resolveStudioOwner } from './server-studio-engine.ts';
 import {
   CAPABILITY_PROFILE_VERSION,
   evaluateMediaCompatibility,
@@ -1090,23 +1092,69 @@ function parseMediaCookies(header: string | undefined): Record<string, string> {
   return out;
 }
 
-function resolveMediaOwner(req: Request, res?: Response, create = false): string | null {
-  const cookies = parseMediaCookies(req.headers.cookie);
-  const existing = cookies[MEDIA_OWNER_COOKIE];
-  if (existing && SAFE_ID_RE.test(existing)) return existing;
-  if (!create || !res) return null;
-  const created = `ms-${crypto.randomBytes(12).toString('hex')}`;
-  const isHttps =
-    req.secure ||
-    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
-  res.cookie(MEDIA_OWNER_COOKIE, created, {
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: isHttps ? 'none' : 'lax',
-    path: '/',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
-  return created;
+async function requireMediaOwner(req: Request, res: Response): Promise<string | null> {
+  const owner = await resolveStudioOwner(req, res, false);
+  if (owner.authRejected) {
+    res.status(401).json({ ok: false, error: 'Invalid or expired authorization token.' });
+    return null;
+  }
+  if (!isAccountScopedOwner(owner.ownerId) && !isExplicitLocalDevMode()) {
+    res.status(401).json({ ok: false, error: 'Verified account authentication required.' });
+    return null;
+  }
+  const resolvedOwnerId = isAccountScopedOwner(owner.ownerId) ? owner.ownerId : 'local-dev-user';
+  if (isAccountScopedOwner(resolvedOwnerId)) {
+    setRequestByokOwner(req, resolvedOwnerId);
+  }
+  return resolvedOwnerId;
+}
+
+export function purgeMediaJobsForOwner(ownerId: string): {
+  removedJobs: number;
+  killedProcesses: number;
+  failed: number;
+} {
+  const cleanOwner = typeof ownerId === 'string' ? ownerId.trim() : '';
+  if (!cleanOwner) return { removedJobs: 0, killedProcesses: 0, failed: 0 };
+  let killedProcesses = 0;
+  let removedJobs = 0;
+  let failed = 0;
+
+  for (const [procId, entry] of Array.from(activeFfmpegProcesses.entries())) {
+    if (entry.ownerId !== cleanOwner) continue;
+    try {
+      entry.cancelled = true;
+      entry.child.kill('SIGKILL');
+      activeFfmpegProcesses.delete(procId);
+      killedProcesses += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  for (const [jobId, job] of Array.from(activeJobs.entries())) {
+    if (job.ownerId !== cleanOwner) continue;
+    try {
+      activeJobs.delete(jobId);
+      if (job.dirPath && fs.existsSync(job.dirPath)) {
+        const safeDir = assertSafePath(job.dirPath, JOBS_ROOT);
+        fs.rmSync(safeDir, { recursive: true, force: true });
+      }
+      removedJobs += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return { removedJobs, killedProcesses, failed };
+}
+
+export function __createMediaJobForTest(job: MediaJobRecord): void {
+  activeJobs.set(job.jobId, job);
+}
+
+export function __getMediaJobForTest(jobId: string): MediaJobRecord | undefined {
+  return activeJobs.get(jobId);
 }
 
 function decodeHeaderFileName(raw: unknown, fallback = 'upload.mp4'): string | null {
@@ -1136,7 +1184,10 @@ export function registerMediaEngineRoutes(app: Express): void {
   const cleanupTimer = setInterval(cleanupExpiredJobs, 10 * 60 * 1000);
   if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
 
-  app.get('/api/media/capabilities', async (_req: Request, res: Response) => {
+  app.get('/api/media/capabilities', async (req: Request, res: Response) => {
+    if (!guardMediaRequest(req, res, true)) return;
+    const ownerId = await requireMediaOwner(req, res);
+    if (!ownerId) return;
     try {
       const binaries = await checkMediaBinaries();
       res.json({
@@ -1156,6 +1207,9 @@ export function registerMediaEngineRoutes(app: Express): void {
   app.post('/api/media/inspect', async (req: Request, res: Response) => {
     if (!guardMediaRequest(req, res, true)) return;
     cleanupExpiredJobs();
+
+    const ownerId = await requireMediaOwner(req, res);
+    if (!ownerId) return;
 
     const contentLength = Number(req.headers['content-length'] || 0);
     if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES) {
@@ -1197,7 +1251,6 @@ export function registerMediaEngineRoutes(app: Express): void {
       return;
     }
 
-    const ownerId = resolveMediaOwner(req, res, true)!;
     const platformsHeader = String(req.headers['x-target-platforms'] || '').trim();
     const requestedPlatforms = platformsHeader
       ? platformsHeader
@@ -1283,6 +1336,8 @@ export function registerMediaEngineRoutes(app: Express): void {
 
   app.post('/api/media/crop-preview', async (req: Request, res: Response) => {
     if (!guardMediaRequest(req, res, true)) return;
+    const ownerId = await requireMediaOwner(req, res);
+    if (!ownerId) return;
     const jobId = String(req.body?.jobId || '');
     const targetResolution = String(req.body?.targetResolution || '1080x1920') as MediaProcessingOptions['targetResolution'];
     const timestampSec = Number(req.body?.timestampSec ?? 0.5);
@@ -1291,9 +1346,8 @@ export function registerMediaEngineRoutes(app: Express): void {
       res.status(400).json({ ok: false, error: 'Invalid job ID.' });
       return;
     }
-    const ownerId = resolveMediaOwner(req);
     const job = activeJobs.get(jobId);
-    if (!job || !fs.existsSync(job.sourcePath) || !ownerId || job.ownerId !== ownerId) {
+    if (!job || !fs.existsSync(job.sourcePath) || job.ownerId !== ownerId) {
       res.status(404).json({ ok: false, error: 'Media job expired or not found.' });
       return;
     }
@@ -1343,6 +1397,8 @@ export function registerMediaEngineRoutes(app: Express): void {
 
   app.post('/api/media/process', async (req: Request, res: Response) => {
     if (!guardMediaRequest(req, res, true)) return;
+    const ownerId = await requireMediaOwner(req, res);
+    if (!ownerId) return;
     const jobId = String(req.body?.jobId || '');
     const confirmed = req.body?.confirmed === true;
     const confirmCrop = req.body?.confirmCrop === true;
@@ -1360,9 +1416,8 @@ export function registerMediaEngineRoutes(app: Express): void {
       return;
     }
 
-    const ownerId = resolveMediaOwner(req);
     const job = activeJobs.get(jobId);
-    if (!job || !fs.existsSync(job.sourcePath) || !ownerId || job.ownerId !== ownerId) {
+    if (!job || !fs.existsSync(job.sourcePath) || job.ownerId !== ownerId) {
       res.status(404).json({ ok: false, error: 'Media job expired or not found.' });
       return;
     }
@@ -1406,17 +1461,18 @@ export function registerMediaEngineRoutes(app: Express): void {
     }
   });
 
-  app.get('/api/media/jobs/:jobId/output/:outputId', (req: Request, res: Response) => {
+  app.get('/api/media/jobs/:jobId/output/:outputId', async (req: Request, res: Response) => {
+    const ownerId = await requireMediaOwner(req, res);
+    if (!ownerId) return;
     const jobId = String(req.params.jobId || '');
     const outputId = String(req.params.outputId || '');
     if (!SAFE_ID_RE.test(jobId) || !SAFE_ID_RE.test(outputId)) {
       res.status(400).json({ ok: false, error: 'Invalid identifier.' });
       return;
     }
-    const ownerId = resolveMediaOwner(req);
     const job = activeJobs.get(jobId);
     const out = job?.outputs.get(outputId);
-    if (!job || !out || !fs.existsSync(out.filePath) || !ownerId || job.ownerId !== ownerId) {
+    if (!job || !out || !fs.existsSync(out.filePath) || job.ownerId !== ownerId) {
       res.status(404).json({ ok: false, error: 'Processed output not found or expired.' });
       return;
     }
@@ -1434,16 +1490,17 @@ export function registerMediaEngineRoutes(app: Express): void {
     }
   });
 
-  app.delete('/api/media/jobs/:jobId', (req: Request, res: Response) => {
+  app.delete('/api/media/jobs/:jobId', async (req: Request, res: Response) => {
     if (!guardMediaRequest(req, res, true)) return;
+    const ownerId = await requireMediaOwner(req, res);
+    if (!ownerId) return;
     const jobId = String(req.params.jobId || '');
     if (!SAFE_ID_RE.test(jobId)) {
       res.status(400).json({ ok: false, error: 'Invalid job ID.' });
       return;
     }
-    const ownerId = resolveMediaOwner(req);
     const job = activeJobs.get(jobId);
-    if (job && ownerId && job.ownerId === ownerId) {
+    if (job && job.ownerId === ownerId) {
       activeJobs.delete(jobId);
       try {
         fs.rmSync(job.dirPath, { recursive: true, force: true });

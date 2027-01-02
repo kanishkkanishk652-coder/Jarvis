@@ -224,12 +224,18 @@ export function FirstRunWizard({
       const capabilities: import('../types/controlPlane').DeviceCapability[] = [
         'ui.control',
         'desktop.native_ipc',
-        'desktop.skill_fast_path',
         'task.approval_local',
-        'perception.stream',
       ];
-      if (diagnostics?.python.available) {
-        capabilities.push('desktop.uia', 'desktop.input');
+      if (diagnostics?.worker.state === 'running' || diagnostics?.bridgeScriptFound) {
+        capabilities.push('perception.stream');
+      }
+      if (diagnostics?.python.available && diagnostics?.bridgeScriptFound) {
+        capabilities.push(
+          'desktop.uia',
+          'desktop.input',
+          'desktop.screen_preview',
+          'desktop.skill_fast_path'
+        );
       }
       const res = await transport.registerOrPair({
         deviceId: cleanId,

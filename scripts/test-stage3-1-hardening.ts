@@ -29,7 +29,7 @@ import { TaskSupervisor } from '../server-task-supervisor.ts';
 const createdSkillIds: string[] = [];
 const createdHistoryIds: string[] = [];
 const runTag = `s31-${crypto.randomBytes(3).toString('hex')}`;
-const ownerId = `test-owner-${runTag}`;
+const ownerId = 'fb:test_stage31_owner';
 const caps = { system: true, browser: true, uia: true, vision: true };
 
 function registerTempSkill(input: {
@@ -54,7 +54,7 @@ function registerTempSkill(input: {
     },
     caps
   );
-  upsertSkillSync(skill);
+  upsertSkillSync(skill, true, 'fb:test_stage31_owner');
   createdSkillIds.push(skill.id);
   return skill;
 }
@@ -62,7 +62,7 @@ function registerTempSkill(input: {
 function cleanup(): void {
   for (const id of createdSkillIds) {
     try {
-      deleteSkillSync(id);
+      deleteSkillSync(id, 'fb:test_stage31_owner');
     } catch {
       // ignore cleanup error
     }
@@ -132,38 +132,38 @@ async function run(): Promise<void> {
     });
 
     await check('Different sentence structures & trailing punctuation match accurately', () => {
-      const r1 = routeIntent('Please open code editor.');
+      const r1 = routeIntent('Please open code editor.', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(r1.skill?.id, launchEditorSkill.id);
       assert.equal(r1.routeType, 'learned_skill');
 
-      const r2 = routeIntent('Can you open visual studio code?!');
+      const r2 = routeIntent('Can you open visual studio code?!', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(r2.skill?.id, launchEditorSkill.id);
       assert.equal(r2.routeType, 'learned_skill');
     });
 
     await check('Common synonyms match canonical skill triggers', () => {
-      const r1 = routeIntent('launch code editor');
+      const r1 = routeIntent('launch code editor', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(r1.skill?.id, launchEditorSkill.id);
       assert.equal(r1.routeType, 'learned_skill');
 
-      const r2 = routeIntent('start vscode');
+      const r2 = routeIntent('start vscode', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(r2.skill?.id, launchEditorSkill.id);
       assert.equal(r2.routeType, 'learned_skill');
     });
 
     await check('App name variation extracts parameterized query cleanly', () => {
-      const r1 = routeIntent('open google chrome and search typescript generics');
+      const r1 = routeIntent('open google chrome and search typescript generics', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(r1.skill?.id, browserSearchSkill.id);
       assert.equal(r1.routeType, 'skill_with_variables');
       assert.equal(r1.extractedVariables?.query?.toLowerCase(), 'typescript generics');
     });
 
     await check('Digits match exact skill while word-number honestly falls back', () => {
-      const digitHit = routeIntent('open lab console 5');
+      const digitHit = routeIntent('open lab console 5', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(digitHit.skill?.id, numberedAppSkill.id);
       assert.equal(digitHit.routeType, 'learned_skill');
 
-      const wordMiss = routeIntent('open lab console five');
+      const wordMiss = routeIntent('open lab console five', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.notEqual(
         wordMiss.routeType,
         'learned_skill',
@@ -172,7 +172,7 @@ async function run(): Promise<void> {
     });
 
     await check('Similar-but-different intention does not falsely run unrelated skill', () => {
-      const diff = routeIntent('open code editor and delete old workspace files');
+      const diff = routeIntent('open code editor and delete old workspace files', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.ok(
         diff.routeType === 'new_task' || diff.routeType === 'ambiguous_or_sensitive',
         `Expected safe fallback or sensitive block, got ${diff.routeType}`
@@ -181,7 +181,7 @@ async function run(): Promise<void> {
     });
 
     await check('Competing skills trigger ambiguity clarification instead of guessing', () => {
-      const amb = routeIntent('export weekly report');
+      const amb = routeIntent('export weekly report', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(amb.routeType, 'ambiguous_or_sensitive');
       assert.ok((amb.candidates?.length || 0) >= 2);
       const ids = new Set((amb.candidates || []).map((c) => c.id));
@@ -189,9 +189,9 @@ async function run(): Promise<void> {
     });
 
     await check('Explicit workflow modification requests never run fast path blindly', () => {
-      const mod1 = routeIntent('modify open code editor to also open terminal');
+      const mod1 = routeIntent('modify open code editor to also open terminal', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(mod1.routeType, 'new_task');
-      const mod2 = routeIntent('update open code editor instead');
+      const mod2 = routeIntent('update open code editor instead', undefined, { ownerId: 'fb:test_stage31_owner' });
       assert.equal(mod2.routeType, 'new_task');
     });
 
@@ -320,7 +320,7 @@ async function run(): Promise<void> {
           password: 'pw-should-never-appear',
         },
         errorMessage: 'Failed with Bearer secret_token_1234567890abcdef',
-      });
+      }, 'fb:test_stage31_owner');
       createdHistoryIds.push(hist.id);
       assert.equal(hist.goal, '[REDACTED_SENSITIVE_INPUT]');
       assert.equal(hist.errorMessage, '[REDACTED_SENSITIVE_INPUT]');
@@ -328,7 +328,7 @@ async function run(): Promise<void> {
       assert.equal(hist.variables?.api_token, '[REDACTED]');
       assert.equal(hist.variables?.password, '[REDACTED]');
 
-      routeIntent('something with password=neverlogthissecret');
+      routeIntent('something with password=neverlogthissecret', undefined, { ownerId: 'fb:test_stage31_owner' });
       const metrics = getSkillFastPathMetrics();
       const serialized = JSON.stringify(metrics.recentDecisions);
       assert.ok(!serialized.includes('neverlogthissecret'), 'decision telemetry must not leak raw secrets');
@@ -411,7 +411,10 @@ async function run(): Promise<void> {
         }),
       }).catch(() => null);
       if (resp) {
-        assert.equal(resp.status, 400, 'unapproved skill save must be rejected with 400');
+        assert.ok(
+          resp.status === 401 || resp.status === 400,
+          `unauthenticated/unapproved skill save must be rejected (401/400), got ${resp.status}`
+        );
       } else {
         console.log('SKIP live HTTP check (port 3000 not reachable)');
       }

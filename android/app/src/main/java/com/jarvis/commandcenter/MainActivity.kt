@@ -1,6 +1,7 @@
 package com.jarvis.commandcenter
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        viewModel.handleNotificationIntent(intent)
 
         setContent {
             JarvisSmokedBronzeTheme {
@@ -88,12 +90,20 @@ class MainActivity : ComponentActivity() {
                     viewModel.refreshOverview(silent = true)
                 }
 
-                if (uiState.user == null) {
+                if (uiState.user == null || !uiState.pendingVerificationEmail.isNullOrBlank()) {
                     SignInScreen(
                         firebaseConfigured = uiState.firebaseConfigured,
                         busy = uiState.authBusy,
                         errorMessage = uiState.authError,
-                        onSignInClick = { viewModel.signInWithGoogle(this) }
+                        statusMessage = uiState.authStatusMessage,
+                        pendingVerificationEmail = uiState.pendingVerificationEmail,
+                        onSignInClick = { viewModel.signInWithGoogle(this) },
+                        onEmailSignIn = { email, password -> viewModel.signInWithEmail(email, password) },
+                        onEmailSignUp = { email, password, name -> viewModel.signUpWithEmail(email, password, name) },
+                        onPasswordReset = { email -> viewModel.sendPasswordReset(email) },
+                        onResendVerification = { viewModel.resendVerificationEmail() },
+                        onCheckVerification = { viewModel.checkEmailVerification() },
+                        onSignOutPending = { viewModel.signOut() }
                     )
                 } else {
                     val unreadCount = uiState.notifications.count { it.id !in uiState.readNotificationIds }
@@ -280,7 +290,10 @@ class MainActivity : ComponentActivity() {
                                 JarvisNavTab.Chat -> ChatScreen(
                                     state = uiState,
                                     onSendMessage = { viewModel.sendChatTurn(it, isVoiceTurn = false) },
-                                    onCancelStream = { viewModel.cancelActiveChatStream() }
+                                    onCancelStream = { viewModel.cancelActiveChatStream() },
+                                    onChangeLanguage = { nextLang ->
+                                        viewModel.updateSettings(uiState.settings.copy(language = nextLang))
+                                    }
                                 )
 
                                 JarvisNavTab.Voice -> VoiceScreen(
@@ -301,7 +314,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onCancelCloudTask = { viewModel.cancelCloudTask(it) },
                                     onCancelSupervisorTask = { viewModel.cancelSupervisorTask(it) },
-                                    onRefresh = { viewModel.refreshOverview() }
+                                    onRefresh = { viewModel.refreshOverview() },
+                                    onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
+                                    onConfirmAndroidHands = { viewModel.confirmPendingAndroidHandsAction() },
+                                    onCancelAndroidHands = { viewModel.cancelActiveAndroidHandsTask() },
+                                    onStopScreenCapture = { viewModel.stopScreenPerceptionCapture() }
                                 )
 
                                 JarvisNavTab.Devices -> DevicesScreen(
@@ -319,13 +336,31 @@ class MainActivity : ComponentActivity() {
                                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         }
                                     },
-                                    onMarkAllRead = { viewModel.markAllNotificationsRead() }
+                                    onMarkAllRead = { viewModel.markAllNotificationsRead() },
+                                    onOpenNotification = { viewModel.openNotification(it) }
                                 )
 
                                 JarvisNavTab.Settings -> SettingsScreen(
                                     state = uiState,
                                     onUpdateSettings = { viewModel.updateSettings(it) },
                                     onSaveServerUrl = { viewModel.updateServerBaseUrl(it) },
+                                    onSaveProviderCredential = { slot, key, model, baseUrl ->
+                                        viewModel.saveProviderCredential(slot, key, model, baseUrl)
+                                    },
+                                    onRevokeProviderCredential = { slot ->
+                                        viewModel.revokeProviderCredential(slot)
+                                    },
+                                    onSelectActiveTextProvider = { pid ->
+                                        viewModel.selectActiveTextProvider(pid)
+                                    },
+                                    onLinkGoogleAccount = { viewModel.linkGoogleAccount(this) },
+                                    onSendPasswordReset = { viewModel.sendSettingsPasswordReset() },
+                                    onDeleteAccount = { method, password, phrase ->
+                                        viewModel.deleteAccount(this, method, password, phrase)
+                                    },
+                                    onClearDeleteDialogState = { viewModel.clearDeleteDialogState() },
+                                    onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
+                                    onStopScreenCapture = { viewModel.stopScreenPerceptionCapture() },
                                     onSignOut = { viewModel.signOut() }
                                 )
                             }
@@ -334,6 +369,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.handleNotificationIntent(intent)
     }
 
     private fun tabIcon(tab: JarvisNavTab): ImageVector = when (tab) {
