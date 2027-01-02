@@ -353,10 +353,10 @@ class MainActivity : ComponentActivity() {
                                     onSelectActiveTextProvider = { pid ->
                                         viewModel.selectActiveTextProvider(pid)
                                     },
-                                    onLinkGoogleAccount = { viewModel.linkGoogleAccount(this) },
+                                    onLinkGoogleAccount = { viewModel.linkGoogleAccount(this@MainActivity) },
                                     onSendPasswordReset = { viewModel.sendSettingsPasswordReset() },
                                     onDeleteAccount = { method, password, phrase ->
-                                        viewModel.deleteAccount(this, method, password, phrase)
+                                        viewModel.deleteAccount(this@MainActivity, method, password, phrase)
                                     },
                                     onClearDeleteDialogState = { viewModel.clearDeleteDialogState() },
                                     onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
